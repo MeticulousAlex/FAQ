@@ -1,0 +1,5 @@
+node_modules/
+local-data.json*
+.gradle/
+**/build/
+local.properties

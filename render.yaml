@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: faq-backend
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: faq-backend-db
+          property: connectionString
+databases:
+  - name: faq-backend-db
+    plan: free
+    ipAllowList: []
