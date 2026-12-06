@@ -5,6 +5,7 @@ let current, events, editing = false, expanded, connected = false, drag, toastTi
 let routeVersion = 0;
 let syncTimer;
 let roleSettings = false;
+let hostColorSettings = false;
 const labels = { question: 'Вопрос', heading: 'Заголовок', subheading: 'Подзаголовок' };
 
 function element(tag, value, className) {
@@ -21,6 +22,7 @@ function button(label, action, className) {
 }
 // Material Icons by Google, Apache-2.0.
 const iconPaths = {
+  psychology: 'M240-80v-172q-57-52-88.5-121.5T120-520q0-150 105-255t255-105q125 0 221.5 73.5T827-615l52 205q5 19-7 34.5T840-360h-80v120q0 33-23.5 56.5T680-160h-80v80h-80v-160h160v-200h108l-38-155q-23-91-98-148t-172-57q-116 0-198 81t-82 197q0 60 24.5 114t69.5 96l26 24v208h-80Zm254-360Zm-54 80h80l6-50q8-3 14.5-7t11.5-9l46 20 40-68-40-30q2-8 2-16t-2-16l40-30-40-68-46 20q-5-5-11.5-9t-14.5-7l-6-50h-80l-6 50q-8 3-14.5 7t-11.5 9l-46-20-40 68 40 30q-2 8-2 16t2 16l-40 30 40 68 46-20q5 5 11.5 9t14.5 7l6 50Zm-2.5-117.5Q420-495 420-520t17.5-42.5Q455-580 480-580t42.5 17.5Q540-545 540-520t-17.5 42.5Q505-460 480-460t-42.5-17.5Z',
   trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6zm13-15h-3.5l-1-1h-5l-1 1H5v2h14z',
   back: 'M20 12v-1H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
   invite: 'M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zM6 10V7H4v3H1v2h3v3h2v-3h3v-2zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
@@ -35,7 +37,7 @@ function iconButton(icon, label, action, className = '') {
   node.title = label;
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('viewBox', icon === 'psychology' ? '0 -960 960 960' : '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(namespace, 'path');
   path.setAttribute('d', iconPaths[icon]);
@@ -106,23 +108,44 @@ function hostNameInput(name, index) {
   input.maxLength = 50;
   return input;
 }
-function scenarioSettings() {
+function roleSettingsDialog() {
   const { hosts, member } = current;
   const role = element('select');
+  roleChoices(role, hosts.map(host => host.name), member.host == null ? 'editor' : String(member.host));
+  openDialog(form('Настройки прав', 'Сохранить', [field('Моя роль', role)], () =>
+    action({ action: 'settings', role: roleValue(role) })));
+}
+function scenarioSettings() {
+  const { hosts, member } = current;
   const inputs = hosts.map((host, index) => hostNameInput(host.name, index));
   const names = () => inputs.map(input => input.value);
-  const fields = [field('Моя роль', role)];
-  roleChoices(role, names(), member.host == null ? 'editor' : String(member.host));
-  if (member.canEdit || member.owner) {
-    inputs.forEach((input, index) => {
-      input.oninput = () => roleChoices(role, names(), role.value);
-      fields.push(field('Имя ведущего №' + (index + 1), input));
+  const fields = [];
+  const canEditNames = member.canEdit || member.owner;
+  const colors = [];
+  hosts.forEach((host, index) => {
+    const controls = element('div', '', 'host-settings');
+    if (canEditNames) {
+      const input = inputs[index];
+      controls.append(field('Имя ведущего №' + (index + 1), input));
+    }
+    if (hostColorSettings && (canEditNames || member.host === index)) {
+      const input = element('input');
+      input.type = 'color';
+      input.value = host.color;
+      colors.push({ input, host: index, initial: input.value });
+      controls.append(field('Цвет · ' + host.name, input, 'host-color'));
+    }
+    if (controls.childElementCount) fields.push(controls);
+  });
+  openDialog(form('Настройки сценария', 'Сохранить', fields, () => {
+    const hostColors = colors.filter(({ input, initial }) => input.value !== initial)
+      .map(({ input, host }) => ({ host, color: input.value }));
+    return action({
+      action: 'settings',
+      ...(canEditNames && inputs.some((input, index) => input.value !== hosts[index].name) ? { hostNames: names() } : {}),
+      ...(hostColors.length ? { hostColors } : {})
     });
-  }
-  openDialog(form('Настройки сценария', 'Сохранить', fields, () => action({
-    action: 'settings', role: roleValue(role),
-    ...(member.canEdit || member.owner ? { hostNames: names() } : {})
-  })));
+  }));
 }
 function create() {
   const name = element('input');
@@ -365,6 +388,75 @@ function dragHandle(row) {
   return handle;
 }
 addEventListener('keydown', event => { if (event.key === 'Escape') endDrag(); });
+function swipeQuestion(card, text, row, mine, hostColor) {
+  const hint = element('div', mine ? 'Снять' : 'Закрепить', 'swipe-hint');
+  hint.setAttribute('aria-hidden', 'true');
+  card.prepend(hint);
+  card.classList.add('swipe-enabled');
+  card.style.setProperty('--swipe-host', hostColor);
+  const description = element('span', mine ? 'Смахните вправо, чтобы снять закрепление' : 'Смахните вправо, чтобы закрепить за собой', 'sr-only');
+  description.id = 'swipe-' + row.id;
+  text.setAttribute('aria-describedby', description.id);
+  text.setAttribute('aria-keyshortcuts', 'ArrowRight');
+  card.append(description);
+
+  let gesture;
+  let suppressClick = false;
+  const toggle = () => {
+    if (!pending) run({ action: 'claim', id: row.id, claim: !mine });
+  };
+  text.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowRight' || event.repeat) return;
+    event.preventDefault();
+    toggle();
+  });
+  card.addEventListener('click', event => {
+    if (!suppressClick || event.detail === 0) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  text.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || pending) return;
+    suppressClick = false;
+    gesture = {
+      id: event.pointerId, x: event.clientX, y: event.clientY,
+      threshold: Math.max(68, Math.min(94, card.clientWidth * .24))
+    };
+  });
+  text.addEventListener('pointermove', event => {
+    if (gesture?.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = Math.abs(event.clientY - gesture.y);
+    if (!gesture.active) {
+      if (dy > 10 && dy > Math.abs(dx) || dx < -10) { gesture = undefined; return; }
+      if (dx < 12 || dx < dy * 1.25) return;
+      gesture.active = true;
+      suppressClick = true;
+      text.setPointerCapture(event.pointerId);
+      card.classList.add('swiping');
+    }
+    const position = Math.max(0, Math.min(118, dx));
+    card.style.setProperty('--swipe-x', position + 'px');
+    const ready = dx >= gesture.threshold;
+    card.classList.toggle('swipe-ready', ready);
+    if (ready && !gesture.hapticSent) {
+      gesture.hapticSent = true;
+      window.FaqHaptics?.swipeThreshold();
+    }
+  });
+  function finish(event, commit) {
+    if (gesture?.id !== event.pointerId) return;
+    const completed = gesture.active && commit && event.clientX - gesture.x >= gesture.threshold;
+    gesture = undefined;
+    card.classList.remove('swiping', 'swipe-ready');
+    card.style.removeProperty('--swipe-x');
+    if (completed) toggle();
+  }
+  text.addEventListener('pointerup', event => finish(event, true));
+  text.addEventListener('pointercancel', event => finish(event, false));
+  text.addEventListener('lostpointercapture', event => finish(event, false));
+}
 function render() {
   const { rows, member, hosts, name } = current;
   const canEdit = member.canEdit ?? ['Владелец', 'Редактор'].includes(member.role);
@@ -376,7 +468,9 @@ function render() {
   if (current.invites) toolbar.append(iconButton('invite', 'Приглашения', async () => {
     try { invites(await api('scripts/' + current.id + (roleSettings ? '/invites' : ''), roleSettings ? {} : undefined)); } catch (error) { notify(error.message); }
   }));
-  if (canManage) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
+  if (roleSettings && canManage) toolbar.append(iconButton('psychology', 'Настройки прав', roleSettingsDialog));
+  const hasHostSettings = roleSettings && (canEdit || member.owner || (hostColorSettings && member.host != null));
+  if (canEdit || hasHostSettings) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
     editing = !editing;
     expanded = undefined;
     render();
@@ -395,7 +489,7 @@ function render() {
   top.append(toolbar, title, people);
   if (editing) {
     const actions = element('div', '', 'hosts');
-    if (roleSettings) actions.append(button('Настройки сценария', scenarioSettings));
+    if (hasHostSettings) actions.append(button('Настройки сценария', scenarioSettings));
     if (canEdit) Object.entries(labels).forEach(([type, label]) => actions.append(button('+ ' + label, () => edit(type))));
     top.append(actions);
   }
@@ -420,19 +514,26 @@ function render() {
       text.setAttribute('aria-label', row.text + ' · ' + hosts[row.host].name);
     }
     if (editing && canEdit) item.append(dragHandle(row));
-    item.append(text);
+    if (row.type === 'question') {
+      const card = element('div', '', 'question-content');
+      card.append(text);
+      if (!editing && member.host != null && (row.host == null || mine)) {
+        swipeQuestion(card, text, row, mine, hosts[member.host].color);
+      }
+      item.append(card);
+    } else item.append(text);
     if (expanded === row.id) {
       const actions = element('div', '', 'actions');
-      if (!editing && row.type === 'question' && member.host != null && (row.host == null || mine)) {
-        const claim = button(mine ? '✓ Снять закрепление' : '✓ Закрепить за собой',
-          () => run({ action: 'claim', id: row.id, claim: !mine }), 'primary');
-        claim.setAttribute('aria-pressed', String(mine));
-        actions.append(claim);
-      }
-      if (canEdit) actions.append(iconButton('edit', 'Изменить текст', () => edit(row.type, row)));
-      if (canEdit && row.type === 'question') {
-        actions.append(iconButton('trash', 'Удалить вопрос', () => confirmDeletion('Удалить вопрос?', row.text,
-          () => action({ action: 'delete-question', id: row.id, rev: row.rev })), 'delete-icon'));
+      if (canEdit) {
+        const editButton = iconButton('edit', 'Изменить текст', () => edit(row.type, row));
+        actions.append(editButton);
+        if (row.type === 'question') {
+          editButton.append(element('span', 'Изменить'));
+          const remove = iconButton('trash', 'Удалить вопрос', () => confirmDeletion('Удалить вопрос?', row.text,
+            () => action({ action: 'delete-question', id: row.id, rev: row.rev })), 'delete-icon');
+          remove.append(element('span', 'Удалить'));
+          actions.append(remove);
+        }
       }
       if (actions.childElementCount) item.append(actions);
     }
@@ -498,6 +599,7 @@ async function route() {
 }
 api('session', {}).then(settings => {
   roleSettings = settings.roleSettings === true;
+  hostColorSettings = settings.hostColorSettings === true;
   addEventListener('hashchange', route);
   route();
 }).catch(() => {

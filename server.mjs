@@ -161,6 +161,18 @@ function apply(state, session, data) {
       requireThat(Array.isArray(data.hostNames) && data.hostNames.length === state.hosts.length, 400, 'Проверьте имена ведущих');
       state.hosts.forEach((host, index) => { host.name = hostName(data.hostNames[index], index); });
     }
+    if (data.hostColors !== undefined) {
+      requireThat(Array.isArray(data.hostColors) && data.hostColors.length <= state.hosts.length, 400, 'Проверьте цвета ведущих');
+      const changed = new Set();
+      for (const entry of data.hostColors) {
+        const { host, color } = entry || {};
+        requireThat(Number.isInteger(host) && state.hosts[host] && !changed.has(host) &&
+          typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color), 400, 'Проверьте цвет ведущего');
+        requireThat(canEdit(me) || isOwner(me) || me.host === host, 403, 'Ведущий может менять только свой цвет');
+        changed.add(host);
+        state.hosts[host].color = color.toLowerCase();
+      }
+    }
     if (data.role !== undefined) {
       requireThat(data.role !== 'viewer', 400, 'Выберите ведущего или редактора');
       assignRole(state, session, data.role);
@@ -225,7 +237,7 @@ export async function handleRequest(req, res) {
     if (method === 'POST' && path === '/api/session') {
       if (!session) res.setHeader('Set-Cookie', 'podcast=' + token() +
         '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000' + (process.env.RENDER ? '; Secure' : ''));
-      return json(res, { publicSample, roleSettings: true });
+      return json(res, { publicSample, roleSettings: true, hostColorSettings: true });
     }
     requireThat(session, 401, 'Откройте приложение заново');
     if (method === 'GET' && path === '/api/scripts') {
