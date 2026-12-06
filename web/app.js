@@ -4,7 +4,6 @@ const message = document.querySelector('#message');
 let current, events, editing = false, expanded, connected = false, drag, toastTimer, pending = false;
 let routeVersion = 0;
 let syncTimer;
-let publicSample = false;
 const labels = { question: 'Вопрос', heading: 'Заголовок', subheading: 'Подзаголовок' };
 
 function element(tag, value, className) {
@@ -17,6 +16,29 @@ function button(label, action, className) {
   const node = element('button', label, className);
   node.type = 'button';
   node.onclick = action;
+  return node;
+}
+// Material Icons by Google, Apache-2.0.
+const iconPaths = {
+  back: 'M20 12v-1H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
+  invite: 'M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zM6 10V7H4v3H1v2h3v3h2v-3h3v-2zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+  edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  upload: 'M5 20h14v-2H5v2zM5 9h4v6h6V9h4l-7-7-7 7z',
+  done: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+  grip: 'M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 12c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z'
+};
+function iconButton(icon, label, action, className = '') {
+  const node = button('', action, ('icon-button ' + className).trim());
+  node.setAttribute('aria-label', label);
+  node.title = label;
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(namespace, 'path');
+  path.setAttribute('d', iconPaths[icon]);
+  svg.append(path);
+  node.append(svg);
   return node;
 }
 async function api(path, data) {
@@ -40,9 +62,9 @@ function form(title, submitLabel, fields, submit) {
   const node = element('form');
   const error = element('div', '', 'form-error');
   error.setAttribute('role', 'alert');
-  const actions = element('div', '', 'actions');
+  const actions = element('div', '', 'actions form-actions');
   const save = element('button', submitLabel, 'primary');
-  actions.append(save, button('Отмена', () => dialog.close()));
+  actions.append(button('Отмена', () => dialog.close()), save);
   node.append(element('h2', title), ...fields, error, actions);
   node.onsubmit = async event => {
     event.preventDefault();
@@ -59,26 +81,45 @@ function field(name, input, className) {
   label.append(input);
   return label;
 }
-function create(sample = false) {
+function create() {
   const name = element('input');
   name.required = true;
   name.maxLength = 120;
-  name.value = sample ? 'Династия найма — Мария Шустова' : '';
   const count = element('input');
-  Object.assign(count, { type: 'number', min: 1, max: 8, value: 2, required: true });
+  Object.assign(count, { type: 'range', min: 1, max: 4, step: 1, value: 2 });
+  count.id = 'host-count';
+  const hostTitle = element('label', 'Количество ведущих');
+  hostTitle.htmlFor = count.id;
+  const selector = element('div', '', 'host-count');
+  const ticks = element('div', '', 'range-ticks');
+  for (const value of [1, 2, 3, 4]) {
+    const tick = button(String(value), () => {
+      count.value = value;
+      updateCount();
+    });
+    tick.setAttribute('aria-label', 'Количество ведущих: ' + value);
+    ticks.append(tick);
+  }
+  function updateCount() {
+    ticks.querySelectorAll('button').forEach(tick => tick.setAttribute('aria-pressed', String(tick.textContent === count.value)));
+  }
+  count.oninput = updateCount;
+  updateCount();
+  selector.append(hostTitle, count, ticks);
   const file = element('input');
-  Object.assign(file, { type: 'file', accept: '.json,application/json' });
-  openDialog(form('Новый сценарий', 'Создать', [
-    field('Название', name), field('Количество ведущих', count),
-    field('Импорт вопросов из JSON (необязательно)', file)
+  Object.assign(file, { type: 'file', accept: '.json,application/json', hidden: true });
+  const fileName = element('span', '', 'file-name');
+  fileName.setAttribute('aria-live', 'polite');
+  const upload = element('div', '', 'import-field');
+  upload.append(element('span', 'Импорт вопросов'), iconButton('upload', 'Выбрать JSON-файл', () => file.click()), file, fileName);
+  file.onchange = () => { fileName.textContent = file.files[0]?.name || ''; };
+  openDialog(form('Новый сценарий', 'Создать', [field('Название', name), selector, upload
   ], async () => {
     let rows = [];
     if (file.files.length) {
       if (file.files[0].size >= 1000000) throw Error('Размер файла должен быть меньше 1 МБ');
       try { rows = JSON.parse(await file.files[0].text()); }
       catch { throw Error('Файл содержит некорректный JSON'); }
-    } else if (sample) {
-      rows = await fetch('/sample.json').then(response => response.json());
     }
     const state = await api('scripts', { name: name.value, hosts: Number(count.value), rows });
     location.hash = state.id;
@@ -109,16 +150,27 @@ async function home(generation) {
   const hero = element('header', '', 'hero');
   const plus = button('+', () => create(), 'plus primary');
   plus.setAttribute('aria-label', 'Создать сценарий');
-  hero.append(element('h1', 'Факью.', 'app-name'), plus);
+  const glass = element('div', '', 'hero-glass');
+  glass.setAttribute('aria-hidden', 'true');
+  const orbit = element('div', '', 'hero-orbit');
+  orbit.append(element('i'), element('i'));
+  glass.append(orbit);
+  hero.append(glass, element('h1', 'Факью.', 'app-name'), plus);
   const title = element('div', '', 'section-head');
   title.append(element('h2', 'Сценарии'));
-  if (publicSample) title.append(button('Открыть пример', () => create(true)));
   app.replaceChildren(hero, title);
-  if (!scripts.length) app.append(element('p', 'Здесь появятся сохранённые сценарии.', 'muted'));
+  if (!scripts.length) {
+    const empty = element('section', '', 'empty');
+    empty.append(element('p', 'Сохранённых сценариев пока нет.', 'muted'),
+      button('Создать сценарий', () => create(), 'primary'));
+    app.append(empty);
+  }
   for (const script of scripts) {
     const row = element('div', '', 'saved');
-    row.append(button(script.name, () => { location.hash = script.id; }, 'name'));
-    if (script.owner) row.append(button('Приглашения', async () => {
+    const open = button(script.name, () => { location.hash = script.id; }, 'name');
+    open.title = script.name;
+    row.append(open);
+    if (script.owner) row.append(iconButton('invite', 'Приглашения', async () => {
       try { invites(await api('scripts/' + script.id)); } catch (error) { notify(error.message); }
     }));
     app.append(row);
@@ -151,15 +203,39 @@ function edit(type, row) {
 }
 function run(data) { action(data).catch(error => notify(error.message)); }
 
-function targetAt(y) {
-  return [...document.querySelectorAll('.row')].find(row => {
-    const bounds = row.getBoundingClientRect();
-    return y < bounds.top + bounds.height / 2;
+function dragFrame() {
+  const state = drag;
+  if (!state?.ghost) return;
+  const edge = 72;
+  const speed = state.y < edge ? (state.y - edge) * .28 :
+    state.y > window.innerHeight - edge ? (state.y - window.innerHeight + edge) * .28 : 0;
+  if (speed) window.scrollBy(0, speed);
+  state.ghost.style.transform = 'translate(' + state.left + 'px,' + (state.y - state.offset) + 'px)';
+  const target = state.items.find(item => {
+    const bounds = item.getBoundingClientRect();
+    return state.y < bounds.top + bounds.height / 2;
   });
+  const next = target?.dataset.id ?? null;
+  const bounds = (target || state.items.at(-1) || state.source).getBoundingClientRect();
+  state.guide.style.transform = 'translate(' + bounds.left + 'px,' + (target ? bounds.top - 5 : bounds.bottom + 5) + 'px)';
+  state.guide.style.width = bounds.width + 'px';
+  state.before = next;
+  state.frame = requestAnimationFrame(dragFrame);
+}
+function endDrag(commit = false) {
+  if (!drag) return;
+  const { source, ghost, guide, frame, before, orderVersion, version, id, originalNext } = drag;
+  drag = undefined;
+  cancelAnimationFrame(frame);
+  source.classList.remove('drag-source');
+  ghost?.remove();
+  guide?.remove();
+  if (!current || !source.isConnected) return;
+  if (version !== current.version) render();
+  if (commit && ghost && before !== originalNext) run({ action: 'move', id, before, orderVersion });
 }
 function dragHandle(row) {
-  const handle = button('↕', null, 'handle');
-  handle.setAttribute('aria-label', 'Переместить элемент');
+  const handle = iconButton('grip', 'Переместить элемент', null, 'handle');
   handle.onkeydown = event => {
     if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     event.preventDefault();
@@ -170,38 +246,54 @@ function dragHandle(row) {
     run({ action: 'move', id: row.id, before, orderVersion: current.orderVersion });
   };
   handle.onpointerdown = event => {
-    if (event.button !== 0 || drag) return;
+    if (event.button !== 0 || drag || pending) return;
+    const source = handle.closest('.row');
+    const bounds = source.getBoundingClientRect();
     handle.setPointerCapture(event.pointerId);
-    drag = { start: event.clientY, orderVersion: current.orderVersion };
+    drag = {
+      pointer: event.pointerId, id: row.id, source, start: event.clientY, y: event.clientY,
+      left: bounds.left, offset: event.clientY - bounds.top, width: bounds.width,
+      originalNext: source.nextElementSibling?.dataset.id ?? null,
+      orderVersion: current.orderVersion, version: current.version
+    };
   };
   handle.onpointermove = event => {
-    if (!drag || !handle.hasPointerCapture(event.pointerId)) return;
-    if (event.clientY < 130) window.scrollBy(0, -14);
-    if (event.clientY > window.innerHeight - 55) window.scrollBy(0, 14);
-    document.querySelector('.drop')?.classList.remove('drop');
-    (targetAt(event.clientY) || document.querySelector('.drop-end'))?.classList.add('drop');
+    if (drag?.pointer !== event.pointerId) return;
+    drag.y = event.clientY;
+    if (drag.ghost || Math.abs(drag.y - drag.start) < 6) return;
+    const ghost = drag.source.cloneNode(true);
+    ghost.classList.add('drag-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    ghost.style.width = drag.width + 'px';
+    drag.ghost = ghost;
+    drag.guide = element('div', '', 'drop-guide');
+    drag.source.classList.add('drag-source');
+    drag.items = [...drag.source.parentElement.children].filter(item => item.matches('.row') && item !== drag.source);
+    document.body.append(ghost, drag.guide);
+    dragFrame();
   };
-  handle.onpointercancel = () => { drag = undefined; render(); };
   handle.onpointerup = event => {
-    if (!drag) return;
-    const { start, orderVersion } = drag;
-    const before = targetAt(event.clientY)?.dataset.id ?? null;
-    drag = undefined;
-    render();
-    if (Math.abs(event.clientY - start) > 5 && before !== row.id) {
-      run({ action: 'move', id: row.id, before, orderVersion });
-    }
+    if (drag?.pointer !== event.pointerId) return;
+    drag.y = event.clientY;
+    cancelAnimationFrame(drag.frame);
+    if (drag.ghost) dragFrame();
+    endDrag(true);
+  };
+  handle.onpointercancel = handle.onlostpointercapture = event => {
+    if (drag?.pointer === event.pointerId) endDrag();
   };
   return handle;
 }
+addEventListener('keydown', event => { if (event.key === 'Escape') endDrag(); });
 function render() {
   const { rows, member, hosts, name } = current;
   const canEdit = ['Владелец', 'Редактор'].includes(member.role);
   const top = element('header', '', 'top');
   const toolbar = element('div', '', 'toolbar');
-  toolbar.append(button('← Сценарии', () => { location.hash = ''; }));
-  if (current.invites) toolbar.append(button('Приглашения', () => invites(current)));
-  if (canEdit) toolbar.append(button(editing ? 'Готово' : 'Редактировать', () => {
+  toolbar.append(iconButton('back', 'К сценариям', () => { location.hash = ''; }));
+  if (current.invites) toolbar.append(iconButton('invite', 'Приглашения', () => invites(current)));
+  if (canEdit) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
     editing = !editing;
     expanded = undefined;
     render();
@@ -212,8 +304,11 @@ function render() {
     chip.style.setProperty('--host', host.color);
     people.append(chip);
   });
-  people.append(element('span', connected ? 'В сети' : 'Подключение…', 'connection'));
-  top.append(toolbar, element('h1', name), people);
+  const connection = element('span', connected ? 'В сети' : 'Подключение…', 'connection');
+  connection.dataset.online = String(connected);
+  people.append(connection);
+  const title = element('h1', name);
+  top.append(toolbar, title, people);
   if (editing) {
     const actions = element('div', '', 'hosts');
     Object.entries(labels).forEach(([type, label]) => actions.append(button('+ ' + label, () => edit(type))));
@@ -237,10 +332,10 @@ function render() {
     text.append(document.createTextNode(row.text));
     if (row.host != null) {
       item.style.setProperty('--host', hosts[row.host].color);
-      text.append(element('span', hosts[row.host].name, 'badge'));
+      text.setAttribute('aria-label', row.text + ' · ' + hosts[row.host].name);
     }
-    item.append(text);
     if (editing) item.append(dragHandle(row));
+    item.append(text);
     if (expanded === row.id) {
       const actions = element('div', '', 'actions');
       if (!editing && row.type === 'question' && member.host != null && (row.host == null || mine)) {
@@ -249,13 +344,12 @@ function render() {
         claim.setAttribute('aria-pressed', String(mine));
         actions.append(claim);
       }
-      if (canEdit) actions.append(button('Изменить текст', () => edit(row.type, row)));
+      if (canEdit) actions.append(iconButton('edit', 'Изменить текст', () => edit(row.type, row)));
       if (actions.childElementCount) item.append(actions);
     }
     list.append(item);
   }
   if (!rows.length) list.append(element('p', 'Сценарий пока пуст.', 'muted'));
-  list.append(element('div', '', 'drop-end'));
   const position = window.scrollY;
   app.replaceChildren(top, list);
   window.scrollTo(0, position);
@@ -265,6 +359,7 @@ async function route() {
   events?.close();
   clearInterval(syncTimer);
   current = undefined;
+  endDrag();
   connected = editing = false;
   expanded = drag = undefined;
   if (dialog.open) dialog.close();
@@ -283,13 +378,13 @@ async function route() {
       connected = true;
       refresh(JSON.parse(event.data));
       const status = app.querySelector('.connection');
-      if (status) status.textContent = 'В сети';
+      if (status) { status.textContent = 'В сети'; status.dataset.online = 'true'; }
     };
     events.onerror = () => {
       if (generation !== routeVersion) return;
       connected = false;
       const status = app.querySelector('.connection');
-      if (status) status.textContent = 'Подключение…';
+      if (status) { status.textContent = 'Подключение…'; status.dataset.online = 'false'; }
     };
     syncTimer = setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
@@ -305,8 +400,7 @@ async function route() {
       button('К сценариям', () => { if (location.hash) location.hash = ''; else route(); }));
   }
 }
-api('session', {}).then(settings => {
-  publicSample = settings.publicSample;
+api('session', {}).then(() => {
   addEventListener('hashchange', route);
   route();
 }).catch(() => {
