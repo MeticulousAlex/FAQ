@@ -21,7 +21,8 @@ async function save(id, change) {
       await client.query('BEGIN');
       const { rows } = await client.query('SELECT state FROM scripts WHERE id=$1 FOR UPDATE', [id]);
       const state = change(rows[0]?.state);
-      await client.query('INSERT INTO scripts VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET state=excluded.state', [id, state]);
+      if (state === null) await client.query('DELETE FROM scripts WHERE id=$1', [id]);
+      else await client.query('INSERT INTO scripts VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET state=excluded.state', [id, state]);
       await client.query('COMMIT');
       return state;
     } catch (error) {
@@ -31,7 +32,9 @@ async function save(id, change) {
   }
   const task = queue.then(async () => {
     const state = change(structuredClone(local[id]));
-    const next = { ...local, [id]: state };
+    const next = { ...local };
+    if (state === null) delete next[id];
+    else next[id] = state;
     await writeFile(file + '.tmp', JSON.stringify(next), { mode: 0o600 });
     await rename(file + '.tmp', file);
     local = next;
@@ -57,12 +60,50 @@ function requireThat(ok, code, message) {
 function memberOf(state, session) {
   return state?.members[session];
 }
+function isOwner(member) {
+  return member?.owner === true || member?.role === roles[0];
+}
+function canEdit(member) {
+  return member?.role === roles[0] || member?.role === roles[1];
+}
+function canManage(member) {
+  return Boolean(member && member.role !== roles[3]);
+}
+function hostName(value, index) {
+  requireThat(typeof value === 'string' && value.trim().length <= 50, 400, 'Имя ведущего должно быть не длиннее 50 символов');
+  return value.trim() || 'Ведущий №' + (index + 1);
+}
+function assignRole(state, session, choice) {
+  requireThat(choice === 'editor' || choice === 'viewer' ||
+    (Number.isInteger(choice) && choice >= 0 && choice < state.hosts.length), 400, 'Выберите доступную роль');
+  const previous = memberOf(state, session);
+  const host = Number.isInteger(choice) ? choice : null;
+  const role = host !== null ? roles[2] : choice === 'editor' ? roles[1] : roles[3];
+  if (previous?.role === role && previous.host === host) return false;
+  if (previous?.host != null && previous.host !== host) {
+    for (const row of state.rows) {
+      if (row.claimant === session) Object.assign(row, { host: null, claimant: null });
+    }
+  }
+  state.members[session] = { role, host, owner: isOwner(previous) };
+  return true;
+}
+function ensureHostInvites(state) {
+  state.hosts.forEach((_, host) => {
+    if (!state.invites.some(invite => invite.host === host)) {
+      state.invites.push({ role: roles[2], host, key: token() });
+    }
+  });
+}
 function view(state, session) {
   const member = memberOf(state, session);
   return {
     id: state.id, name: state.name, version: state.version, orderVersion: state.orderVersion,
-    rows: state.rows, hosts: state.hosts, member,
-    ...(member.role === roles[0] ? { invites: state.invites } : {})
+    rows: state.rows.map(({ claimant, ...row }) => ({
+      ...row, mine: member.host != null && row.host === member.host && (claimant == null || claimant === session)
+    })),
+    hosts: state.hosts, member: { ...member, owner: isOwner(member), canEdit: canEdit(member), canManage: canManage(member) },
+    ...(canManage(member) ? { invites: state.invites } : {})
   };
 }
 function entry(row) {
@@ -101,12 +142,31 @@ function apply(state, session, data) {
   if (data.action === 'claim') {
     requireThat(me.host != null, 403, 'Закреплять вопросы могут ведущие');
     requireThat(row?.type === 'question' && typeof data.claim === 'boolean', 400, 'Выберите вопрос');
-    const target = data.claim ? me.host : null;
-    if (row.host === target) return;
-    requireThat(data.claim ? row.host === null : row.host === me.host, 409, 'Вопрос уже закреплён за другим ведущим');
-    row.host = target;
+    const mine = row.host === me.host && (row.claimant == null || row.claimant === session);
+    if (data.claim) {
+      requireThat(row.host === null || mine, 409, 'Вопрос уже закреплён за другим ведущим');
+      if (mine && row.claimant === session) return;
+      row.host = me.host;
+      row.claimant = session;
+    } else {
+      if (row.host === null) return;
+      requireThat(mine, 409, 'Вопрос уже закреплён за другим ведущим');
+      row.host = null;
+      row.claimant = null;
+    }
+  } else if (data.action === 'settings') {
+    requireThat(canManage(me), 403, 'Роль можно изменить только по приглашению');
+    if (data.hostNames !== undefined) {
+      requireThat(canEdit(me) || isOwner(me), 403, 'Нужны права редактора для изменения имён');
+      requireThat(Array.isArray(data.hostNames) && data.hostNames.length === state.hosts.length, 400, 'Проверьте имена ведущих');
+      state.hosts.forEach((host, index) => { host.name = hostName(data.hostNames[index], index); });
+    }
+    if (data.role !== undefined) {
+      requireThat(data.role !== 'viewer', 400, 'Выберите ведущего или редактора');
+      assignRole(state, session, data.role);
+    }
   } else {
-    requireThat(roles.slice(0, 2).includes(me.role), 403, 'Нужны права редактора');
+    requireThat(canEdit(me), 403, 'Нужны права редактора');
     if (data.action === 'add') {
       requireThat(state.rows.length < 500, 400, 'Достигнут предел в 500 элементов');
       state.rows.push(entry(data.row));
@@ -116,6 +176,11 @@ function apply(state, session, data) {
       requireThat(data.rev === row.rev, 409, 'Текст уже изменился. Откройте свежую версию');
       const changed = entry({ ...data.row, type: row.type });
       Object.assign(row, { text: changed.text, important: changed.important, rev: row.rev + 1 });
+    } else if (data.action === 'delete-question') {
+      requireThat(row?.type === 'question', 404, 'Вопрос не найден');
+      requireThat(data.rev === row.rev, 409, 'Вопрос изменился. Откройте свежую версию');
+      state.rows = state.rows.filter(item => item.id !== row.id);
+      state.orderVersion++;
     } else if (data.action === 'move') {
       const index = state.rows.findIndex(item => item.id === data.before);
       requireThat(row && (data.before === null || index >= 0), 400, 'Некорректная позиция');
@@ -160,12 +225,12 @@ export async function handleRequest(req, res) {
     if (method === 'POST' && path === '/api/session') {
       if (!session) res.setHeader('Set-Cookie', 'podcast=' + token() +
         '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000' + (process.env.RENDER ? '; Secure' : ''));
-      return json(res, { publicSample });
+      return json(res, { publicSample, roleSettings: true });
     }
     requireThat(session, 401, 'Откройте приложение заново');
     if (method === 'GET' && path === '/api/scripts') {
       const states = pool ? (await pool.query('SELECT state FROM scripts WHERE (state->\'members\') ? $1', [session])).rows.map(row => row.state) : await load();
-      return json(res, states.filter(state => memberOf(state, session)).map(({ id, name, members }) => ({ id, name, owner: members[session].role === roles[0] })));
+      return json(res, states.filter(state => memberOf(state, session)).map(({ id, name, members }) => ({ id, name, owner: isOwner(members[session]), canInvite: canManage(members[session]) })));
     }
     if (method === 'POST' && path === '/api/scripts') {
       const data = await body(req);
@@ -174,15 +239,22 @@ export async function handleRequest(req, res) {
       requireThat(Array.isArray(data.rows) && data.rows.length <= 500, 400, 'Нужен массив из максимум 500 элементов');
       const id = randomUUID();
       const state = await save(id, () => {
-        const hosts = palette.slice(0, data.hosts).map((color, i) => ({ color, name: 'Ведущий ' + (i + 1) }));
+        requireThat(data.hostNames === undefined || (Array.isArray(data.hostNames) && data.hostNames.length === data.hosts),
+          400, 'Проверьте имена ведущих');
+        const hosts = palette.slice(0, data.hosts).map((color, i) => ({ color, name: hostName(data.hostNames?.[i] ?? '', i) }));
         const invites = [{ role: roles[1], key: token() }, { role: roles[3], key: token() }];
-        hosts.slice(1).forEach((_, i) => invites.push({ role: roles[2], host: i + 1, key: token() }));
-        return { id, name: data.name.trim(), hosts, invites, members: { [session]: { role: roles[0], host: 0 } },
+        const current = { id, name: data.name.trim(), hosts, invites, members: { [session]: { role: roles[0], host: 0 } },
           rows: data.rows.map(entry), version: 0, orderVersion: 0 };
+        ensureHostInvites(current);
+        if (data.role !== undefined) {
+          requireThat(data.role !== 'viewer', 400, 'Выберите ведущего или редактора');
+          assignRole(current, session, data.role);
+        }
+        return current;
       });
       return json(res, view(state, session), 201);
     }
-    const match = path.match(/^\/api\/scripts\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(join|actions|events))?$/);
+    const match = path.match(/^\/api\/scripts\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(join|actions|events|delete|invites))?$/);
     requireThat(match, 404, 'Страница не найдена');
     const [, id, command] = match;
     if (method === 'POST' && command === 'join') {
@@ -190,16 +262,31 @@ export async function handleRequest(req, res) {
       const state = await save(id, current => {
         const invite = current?.invites.find(item => item.key === key);
         requireThat(invite, 404, 'Приглашение недействительно');
-        const me = memberOf(current, session);
-        if (me?.role === roles[0] || me?.host != null) return current;
-        requireThat(invite.host == null || !Object.values(current.members).some(m => m.host === invite.host),
-          409, 'Эта ссылка ведущего уже использована');
-        if (me?.role !== roles[1] || invite.role !== roles[3]) {
-          current.members[session] = { role: invite.role, host: invite.host ?? null };
-        }
+        const choice = invite.host ?? (invite.role === roles[1] ? 'editor' : 'viewer');
+        if (assignRole(current, session, choice)) current.version++;
+        ensureHostInvites(current);
+        return current;
+      });
+      publish(state);
+      return json(res, view(state, session));
+    }
+    if (method === 'POST' && command === 'invites') {
+      const state = await save(id, current => {
+        requireThat(canManage(memberOf(current, session)), 403, 'Нужны права ведущего или редактора');
+        ensureHostInvites(current);
         return current;
       });
       return json(res, view(state, session));
+    }
+    if (method === 'POST' && command === 'delete') {
+      await save(id, current => {
+        const member = memberOf(current, session);
+        requireThat(member, 404, 'Сценарий недоступен');
+        requireThat(isOwner(member), 403, 'Сценарий может удалить только владелец');
+        return null;
+      });
+      for (const stream of streams.get(id) || []) stream.deleted();
+      return json(res, { deleted: true });
     }
     if (method === 'POST' && command === 'actions') {
       const data = await body(req);
@@ -214,7 +301,11 @@ export async function handleRequest(req, res) {
     requireThat(command === 'events', 404, 'Страница не найдена');
     if (!streams.has(id)) streams.set(id, new Set());
     let lastVersion = -1;
-    const stream = { session, send(current) {
+    const stream = { session, deleted() {
+      if (!res.writableEnded) res.end('event: deleted\ndata: {}\n\n');
+    }, send(current) {
+      if (!current) return this.deleted();
+      if (res.writableEnded) return;
       if (current.version <= lastVersion) return;
       lastVersion = current.version;
       res.write('data: ' + JSON.stringify(view(current, session)) + '\n\n');

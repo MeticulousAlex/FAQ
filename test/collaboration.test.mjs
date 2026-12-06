@@ -44,12 +44,15 @@ test('роль, трансляция закрепления, конфликт п
   const state = await created.json();
   const base = 'scripts/' + state.id;
   const [heading, question] = state.rows;
-  const keyFor = role => state.invites.find(invite => invite.role === role).key;
+  const keyFor = role => state.invites.find(invite => invite.role === role && (role !== 'Ведущий' || invite.host === 1)).key;
   assert.equal((await host(base + '/join', { key: keyFor('Ведущий') })).status, 200);
-  assert.equal((await extra(base + '/join', { key: keyFor('Ведущий') })).status, 409);
+  assert.equal((await extra(base)).status, 404);
+  assert.equal((await extra(base + '/join', { key: keyFor('Ведущий') })).status, 200);
   assert.equal((await spectator(base + '/join', { key: keyFor('Зритель') })).status, 200);
   assert.equal((await editor(base + '/join', { key: keyFor('Редактор') })).status, 200);
-  assert.equal((await extra(base)).status, 404);
+  assert.equal((await spectator(base + '/invites', {})).status, 403);
+  assert.equal((await editor(base + '/invites', {})).status, 200);
+  assert.equal((await spectator(base + '/actions', { action: 'settings', role: 0 })).status, 403);
 
   const eventResponse = await spectator(base + '/events');
   const reader = eventResponse.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -74,6 +77,7 @@ test('роль, трансляция закрепления, конфликт п
   assert.deepEqual(claims.map(response => response.status).sort(), [200, 409]);
   const winner = claims[0].ok ? 0 : 1;
   assert.equal((await event()).rows[1].host, winner);
+  assert.equal((await extra(path, { ...claim, claim: false })).status, 409);
   await reader.cancel();
 
   const edit = { action: 'edit', id: question.id, rev: 0, row: { text: 'Уточнённый вопрос?', important: false } };
@@ -89,4 +93,54 @@ test('роль, трансляция закрепления, конфликт п
   assert.equal(snapshot.rows[0].host, winner);
   assert.equal(snapshot.rows[0].text, 'Уточнённый вопрос?');
   assert.equal(snapshot.rows[0].important, false);
+  const updatedEvents = await spectator(base + '/events');
+  const updates = updatedEvents.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => updates.cancel());
+  await updates.read();
+
+  const removeQuestion = { action: 'delete-question', id: question.id, rev: 1 };
+  assert.equal((await spectator(path, removeQuestion)).status, 403);
+  assert.equal((await editor(path, { ...removeQuestion, rev: 0 })).status, 409);
+  assert.equal((await editor(path, { ...removeQuestion, id: heading.id })).status, 404);
+  const removed = await editor(path, removeQuestion);
+  assert.equal(removed.status, 200);
+  assert.deepEqual((await removed.json()).rows.map(row => row.id), [heading.id]);
+  assert.match((await updates.read()).value, /^data: /);
+
+  const deleteScript = base + '/delete';
+  assert.equal((await editor(deleteScript, {})).status, 403);
+  assert.equal((await owner(deleteScript, {})).status, 200);
+  assert.match((await updates.read()).value, /event: deleted/);
+  assert.equal((await spectator(base)).status, 404);
+  assert.equal((await owner(deleteScript, {})).status, 404);
+  assert.equal((await extra(base + '/join', { key: keyFor('Зритель') })).status, 404);
+  ({ handleRequest } = await import('../server.mjs?instance=3'));
+  assert.deepEqual(await (await owner('scripts')).json(), []);
+
+  const createdAsEditor = await owner('scripts', {
+    name: 'Роли', hosts: 2, hostNames: ['Интервьюер', 'Гость'], role: 'editor',
+    rows: [{ type: 'question', text: 'Новый вопрос?' }]
+  });
+  assert.equal(createdAsEditor.status, 201);
+  const rolesState = await createdAsEditor.json();
+  const roleBase = 'scripts/' + rolesState.id;
+  const rolePath = roleBase + '/actions';
+  assert.equal(rolesState.member.owner, true);
+  assert.equal(rolesState.member.host, null);
+  const newClaim = { action: 'claim', claim: true, id: rolesState.rows[0].id };
+  assert.equal((await owner(rolePath, newClaim)).status, 403);
+  const switched = await owner(rolePath, { action: 'settings', role: 1, hostNames: ['', 'Соведущий'] });
+  const result = await switched.json();
+  assert.equal(result.member.role, 'Ведущий');
+  assert.equal(result.member.owner, true);
+  assert.deepEqual(result.hosts.map(h => h.name), ['Ведущий №1', 'Соведущий']);
+  assert.equal((await owner(rolePath, newClaim)).status, 200);
+  const link = rolesState.invites.find(invite => invite.role === 'Редактор').key;
+  assert.equal((await owner(roleBase + '/join', { key: link })).status, 200);
+  const afterLink = await (await owner(roleBase)).json();
+  assert.equal(afterLink.member.role, 'Редактор');
+  assert.equal(afterLink.member.owner, true);
+  assert.equal(afterLink.rows[0].host, null);
+  assert.equal((await owner(roleBase + '/delete', {})).status, 200);
+
 });

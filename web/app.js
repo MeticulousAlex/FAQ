@@ -4,6 +4,7 @@ const message = document.querySelector('#message');
 let current, events, editing = false, expanded, connected = false, drag, toastTimer, pending = false;
 let routeVersion = 0;
 let syncTimer;
+let roleSettings = false;
 const labels = { question: 'Вопрос', heading: 'Заголовок', subheading: 'Подзаголовок' };
 
 function element(tag, value, className) {
@@ -20,6 +21,7 @@ function button(label, action, className) {
 }
 // Material Icons by Google, Apache-2.0.
 const iconPaths = {
+  trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6zm13-15h-3.5l-1-1h-5l-1 1H5v2h14z',
   back: 'M20 12v-1H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
   invite: 'M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zM6 10V7H4v3H1v2h3v3h2v-3h3v-2zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
   edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
@@ -58,13 +60,15 @@ function openDialog(content) {
   dialog.replaceChildren(content);
   if (!dialog.open) dialog.showModal();
 }
-function form(title, submitLabel, fields, submit) {
+function form(title, submitLabel, fields, submit, destructive = false) {
   const node = element('form');
   const error = element('div', '', 'form-error');
   error.setAttribute('role', 'alert');
   const actions = element('div', '', 'actions form-actions');
-  const save = element('button', submitLabel, 'primary');
-  actions.append(button('Отмена', () => dialog.close()), save);
+  const save = element('button', submitLabel, destructive ? 'danger' : 'primary');
+  const cancel = button('Отмена', () => dialog.close());
+  if (destructive) cancel.autofocus = true;
+  actions.append(cancel, save);
   node.append(element('h2', title), ...fields, error, actions);
   node.onsubmit = async event => {
     event.preventDefault();
@@ -80,6 +84,45 @@ function field(name, input, className) {
   const label = element('label', name, className);
   label.append(input);
   return label;
+}
+function roleChoices(select, names, selection) {
+  const options = [element('option', 'Редактор')];
+  options[0].value = 'editor';
+  names.forEach((name, index) => {
+    const option = element('option', name.trim() || 'Ведущий №' + (index + 1));
+    option.value = String(index);
+    options.push(option);
+  });
+  select.replaceChildren(...options);
+  select.value = options.some(option => option.value === selection) ? selection : 'editor';
+}
+function roleValue(select) {
+  return select.value === 'editor' ? 'editor' : Number(select.value);
+}
+function hostNameInput(name, index) {
+  const input = element('input');
+  input.value = name;
+  input.placeholder = 'Ведущий №' + (index + 1);
+  input.maxLength = 50;
+  return input;
+}
+function scenarioSettings() {
+  const { hosts, member } = current;
+  const role = element('select');
+  const inputs = hosts.map((host, index) => hostNameInput(host.name, index));
+  const names = () => inputs.map(input => input.value);
+  const fields = [field('Моя роль', role)];
+  roleChoices(role, names(), member.host == null ? 'editor' : String(member.host));
+  if (member.canEdit || member.owner) {
+    inputs.forEach((input, index) => {
+      input.oninput = () => roleChoices(role, names(), role.value);
+      fields.push(field('Имя ведущего №' + (index + 1), input));
+    });
+  }
+  openDialog(form('Настройки сценария', 'Сохранить', fields, () => action({
+    action: 'settings', role: roleValue(role),
+    ...(member.canEdit || member.owner ? { hostNames: names() } : {})
+  })));
 }
 function create() {
   const name = element('input');
@@ -100,8 +143,17 @@ function create() {
     tick.setAttribute('aria-label', 'Количество ведущих: ' + value);
     ticks.append(tick);
   }
+  const namesGroup = element('div', '', 'host-names');
+  const hostInputs = Array.from({ length: 4 }, (_, i) => hostNameInput('', i));
+  const role = element('select');
+  const activeInputs = () => hostInputs.slice(0, Number(count.value));
+  for (const input of hostInputs) {
+    input.oninput = () => roleChoices(role, activeInputs().map(item => item.value), role.value);
+  }
   function updateCount() {
     ticks.querySelectorAll('button').forEach(tick => tick.setAttribute('aria-pressed', String(tick.textContent === count.value)));
+    namesGroup.replaceChildren(...activeInputs().map((input, index) => field('Имя ведущего №' + (index + 1), input)));
+    roleChoices(role, activeInputs().map(input => input.value), role.value || '0');
   }
   count.oninput = updateCount;
   updateCount();
@@ -113,7 +165,7 @@ function create() {
   const upload = element('div', '', 'import-field');
   upload.append(element('span', 'Импорт вопросов'), iconButton('upload', 'Выбрать JSON-файл', () => file.click()), file, fileName);
   file.onchange = () => { fileName.textContent = file.files[0]?.name || ''; };
-  openDialog(form('Новый сценарий', 'Создать', [field('Название', name), selector, upload
+  openDialog(form('Новый сценарий', 'Создать', [field('Название', name), selector, ...(roleSettings ? [namesGroup, field('Моя роль', role)] : []), upload
   ], async () => {
     let rows = [];
     if (file.files.length) {
@@ -121,14 +173,40 @@ function create() {
       try { rows = JSON.parse(await file.files[0].text()); }
       catch { throw Error('Файл содержит некорректный JSON'); }
     }
-    const state = await api('scripts', { name: name.value, hosts: Number(count.value), rows });
+    const state = await api('scripts', {
+      name: name.value, hosts: Number(count.value), rows,
+      ...(roleSettings ? { hostNames: activeInputs().map(input => input.value), role: roleValue(role) } : {})
+    });
     location.hash = state.id;
   }));
+}
+function openInvitation() {
+  const input = element('input');
+  input.type = 'url';
+  input.required = true;
+  openDialog(form('Открыть приглашение', 'Открыть', [field('Ссылка', input)], () => {
+    const url = new URL(input.value);
+    if (url.origin !== location.origin || url.pathname !== '/' ||
+        !/^#[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/[a-f0-9]{48}$/.test(url.hash)) {
+      throw Error('Вставьте ссылку приглашения на этом сервере');
+    }
+    location.hash = url.hash;
+  }));
+}
+function confirmDeletion(title, description, submit) {
+  openDialog(form(title, 'Удалить', [element('p', description, 'muted')], submit, true));
+}
+function deleteScript(script) {
+  confirmDeletion('Удалить сценарий?', '«' + script.name + '» и все его вопросы будут удалены.', async () => {
+    await api('scripts/' + script.id + '/delete', {});
+    if (location.hash) location.hash = '';
+    else await route();
+  });
 }
 function invites(state) {
   const content = element('section');
   content.append(element('h2', 'Приглашения'));
-  for (const invite of state.invites) {
+  for (const invite of state.invites || []) {
     const row = element('label', invite.host == null ? invite.role : state.hosts[invite.host].name);
     const line = element('div', '', 'invite');
     const input = element('input');
@@ -157,7 +235,7 @@ async function home(generation) {
   glass.append(orbit);
   hero.append(glass, element('h1', 'Факью.', 'app-name'), plus);
   const title = element('div', '', 'section-head');
-  title.append(element('h2', 'Сценарии'));
+  title.append(element('h2', 'Сценарии'), button('Открыть приглашение', openInvitation));
   app.replaceChildren(hero, title);
   if (!scripts.length) {
     const empty = element('section', '', 'empty');
@@ -170,9 +248,10 @@ async function home(generation) {
     const open = button(script.name, () => { location.hash = script.id; }, 'name');
     open.title = script.name;
     row.append(open);
-    if (script.owner) row.append(iconButton('invite', 'Приглашения', async () => {
-      try { invites(await api('scripts/' + script.id)); } catch (error) { notify(error.message); }
+    if (script.canInvite ?? script.owner) row.append(iconButton('invite', 'Приглашения', async () => {
+      try { invites(await api('scripts/' + script.id + (roleSettings ? '/invites' : ''), roleSettings ? {} : undefined)); } catch (error) { notify(error.message); }
     }));
+    if (script.owner) row.append(iconButton('trash', 'Удалить сценарий', () => deleteScript(script), 'delete-icon'));
     app.append(row);
   }
 }
@@ -288,12 +367,16 @@ function dragHandle(row) {
 addEventListener('keydown', event => { if (event.key === 'Escape') endDrag(); });
 function render() {
   const { rows, member, hosts, name } = current;
-  const canEdit = ['Владелец', 'Редактор'].includes(member.role);
+  const canEdit = member.canEdit ?? ['Владелец', 'Редактор'].includes(member.role);
+  const canManage = member.canManage ?? canEdit;
+  if (!canManage) editing = false;
   const top = element('header', '', 'top');
   const toolbar = element('div', '', 'toolbar');
   toolbar.append(iconButton('back', 'К сценариям', () => { location.hash = ''; }));
-  if (current.invites) toolbar.append(iconButton('invite', 'Приглашения', () => invites(current)));
-  if (canEdit) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
+  if (current.invites) toolbar.append(iconButton('invite', 'Приглашения', async () => {
+    try { invites(await api('scripts/' + current.id + (roleSettings ? '/invites' : ''), roleSettings ? {} : undefined)); } catch (error) { notify(error.message); }
+  }));
+  if (canManage) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
     editing = !editing;
     expanded = undefined;
     render();
@@ -306,19 +389,21 @@ function render() {
   });
   const connection = element('span', connected ? 'В сети' : 'Подключение…', 'connection');
   connection.dataset.online = String(connected);
+  if (member.host == null) people.append(element('span', member.role + ' · вы', 'host'));
   people.append(connection);
   const title = element('h1', name);
   top.append(toolbar, title, people);
   if (editing) {
     const actions = element('div', '', 'hosts');
-    Object.entries(labels).forEach(([type, label]) => actions.append(button('+ ' + label, () => edit(type))));
+    if (roleSettings) actions.append(button('Настройки сценария', scenarioSettings));
+    if (canEdit) Object.entries(labels).forEach(([type, label]) => actions.append(button('+ ' + label, () => edit(type))));
     top.append(actions);
   }
   const list = element('div', '', 'rows');
   for (const row of rows) {
     const item = element('section', '', 'row ' + row.type + (row.host != null ? ' claimed' : ''));
     item.dataset.id = row.id;
-    const mine = member.host != null && member.host === row.host;
+    const mine = row.mine ?? (member.host != null && member.host === row.host);
     const text = button('', () => {
       expanded = expanded === row.id ? undefined : row.id;
       render();
@@ -334,7 +419,7 @@ function render() {
       item.style.setProperty('--host', hosts[row.host].color);
       text.setAttribute('aria-label', row.text + ' · ' + hosts[row.host].name);
     }
-    if (editing) item.append(dragHandle(row));
+    if (editing && canEdit) item.append(dragHandle(row));
     item.append(text);
     if (expanded === row.id) {
       const actions = element('div', '', 'actions');
@@ -345,6 +430,10 @@ function render() {
         actions.append(claim);
       }
       if (canEdit) actions.append(iconButton('edit', 'Изменить текст', () => edit(row.type, row)));
+      if (canEdit && row.type === 'question') {
+        actions.append(iconButton('trash', 'Удалить вопрос', () => confirmDeletion('Удалить вопрос?', row.text,
+          () => action({ action: 'delete-question', id: row.id, rev: row.rev })), 'delete-icon'));
+      }
       if (actions.childElementCount) item.append(actions);
     }
     list.append(item);
@@ -373,6 +462,13 @@ async function route() {
     current = state;
     render();
     events = new EventSource('/api/scripts/' + id + '/events');
+    events.addEventListener('deleted', () => {
+      if (generation !== routeVersion) return;
+      events.close();
+      if (dialog.open) dialog.close();
+      location.hash = '';
+      notify('Сценарий удалён');
+    });
     events.onmessage = event => {
       if (generation !== routeVersion) return;
       connected = true;
@@ -400,7 +496,8 @@ async function route() {
       button('К сценариям', () => { if (location.hash) location.hash = ''; else route(); }));
   }
 }
-api('session', {}).then(() => {
+api('session', {}).then(settings => {
+  roleSettings = settings.roleSettings === true;
   addEventListener('hashchange', route);
   route();
 }).catch(() => {
