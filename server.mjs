@@ -92,11 +92,6 @@ function assignRole(state, session, choice) {
   for (const row of state.rows) {
     if (row.host != null && row.claimant == null) row.claimant = legacyClaimant(state, row.host);
   }
-  if (previous?.host != null && previous.host !== host) {
-    for (const row of state.rows) {
-      if (row.claimant === session) Object.assign(row, { host: null, claimant: null });
-    }
-  }
   state.members[session] = { role, host, owner: isOwner(previous) };
   return true;
 }

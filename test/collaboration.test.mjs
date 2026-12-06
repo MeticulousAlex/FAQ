@@ -169,7 +169,18 @@ test('роль, трансляция закрепления, конфликт п
   const afterLink = await (await owner(roleBase)).json();
   assert.equal(afterLink.member.role, 'Редактор');
   assert.equal(afterLink.member.owner, true);
-  assert.equal(afterLink.rows[0].host, null);
+  assert.equal(afterLink.rows[0].host, 1);
+  assert.equal(afterLink.rows[0].mine, false);
+  assert.equal((await host(rolePath, { ...newClaim, claim: false })).status, 409);
+  const otherRole = await (await owner(rolePath, { action: 'settings', role: 0 })).json();
+  assert.equal(otherRole.rows[0].host, 1);
+  assert.equal(otherRole.rows[0].mine, false);
+  assert.equal((await owner(rolePath, newClaim)).status, 409);
+  const returned = await (await owner(rolePath, { action: 'settings', role: 1 })).json();
+  assert.equal(returned.rows[0].host, 1);
+  assert.equal(returned.rows[0].mine, true);
+  const released = await (await owner(rolePath, { ...newClaim, claim: false })).json();
+  assert.equal(released.rows[0].host, null);
   assert.equal((await owner(roleBase + '/delete', {})).status, 200);
 
 });
