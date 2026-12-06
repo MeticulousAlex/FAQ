@@ -108,41 +108,86 @@ function hostNameInput(name, index) {
   input.maxLength = 50;
   return input;
 }
+function hueOf(color) {
+  const [red, green, blue] = color.slice(1).match(/../g).map(channel => parseInt(channel, 16));
+  const high = Math.max(red, green, blue);
+  const delta = high - Math.min(red, green, blue);
+  if (!delta) return 0;
+  const sector = high === red ? (green - blue) / delta :
+    high === green ? 2 + (blue - red) / delta : 4 + (red - green) / delta;
+  return Math.round((sector * 60 + 360) % 360);
+}
+function paletteColor(hue) {
+  const saturation = .75;
+  const lightness = .62;
+  const spread = saturation * Math.min(lightness, 1 - lightness);
+  return '#' + [0, 8, 4].map(phase => {
+    const k = (phase + hue / 30) % 12;
+    const channel = lightness - spread * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(channel * 255).toString(16).padStart(2, '0');
+  }).join('');
+}
+function hostColorControl(host, index) {
+  const container = element('div', '', 'host-palette');
+  const slider = element('input', '', 'hue-slider');
+  Object.assign(slider, { type: 'range', min: 0, max: 359, step: 1, value: hueOf(host.color), hidden: true });
+  slider.id = 'host-hue-' + index;
+  slider.setAttribute('aria-label', 'Оттенок · ' + host.name);
+  const swatch = button('', () => {
+    slider.hidden = !slider.hidden;
+    container.classList.toggle('palette-open', !slider.hidden);
+    swatch.setAttribute('aria-expanded', String(!slider.hidden));
+    if (!slider.hidden) slider.focus();
+  }, 'color-swatch');
+  swatch.setAttribute('aria-label', 'Изменить цвет · ' + host.name);
+  swatch.setAttribute('aria-controls', slider.id);
+  swatch.setAttribute('aria-expanded', 'false');
+  const selection = { host: index, color: host.color };
+  const paint = () => {
+    swatch.style.setProperty('--swatch', selection.color);
+    slider.style.setProperty('--swatch', selection.color);
+    slider.setAttribute('aria-valuetext', selection.color);
+  };
+  slider.oninput = () => { selection.color = paletteColor(Number(slider.value)); paint(); };
+  paint();
+  container.append(swatch, slider);
+  return { container, selection };
+}
 function roleSettingsDialog() {
   const { hosts, member } = current;
   const role = element('select');
-  roleChoices(role, hosts.map(host => host.name), member.host == null ? 'editor' : String(member.host));
-  openDialog(form('Настройки прав', 'Сохранить', [field('Моя роль', role)], () =>
-    action({ action: 'settings', role: roleValue(role) })));
-}
-function scenarioSettings() {
-  const { hosts, member } = current;
   const inputs = hosts.map((host, index) => hostNameInput(host.name, index));
   const names = () => inputs.map(input => input.value);
-  const fields = [];
+  const currentRole = member.host == null ? 'editor' : String(member.host);
+  roleChoices(role, names(), currentRole);
+  const fields = [field('Моя роль', role)];
   const canEditNames = member.canEdit || member.owner;
   const colors = [];
   hosts.forEach((host, index) => {
+    const canChangeColor = hostColorSettings && (canEditNames || member.host === index);
+    if (!canEditNames && !canChangeColor) return;
     const controls = element('div', '', 'host-settings');
     if (canEditNames) {
       const input = inputs[index];
-      controls.append(field('Имя ведущего №' + (index + 1), input));
+      input.oninput = () => roleChoices(role, names(), role.value);
+      input.setAttribute('aria-label', 'Имя ведущего №' + (index + 1));
+      controls.append(input);
+    } else controls.append(element('span', host.name));
+    if (canChangeColor) {
+      const { container, selection } = hostColorControl(host, index);
+      controls.append(container);
+      colors.push(selection);
     }
-    if (hostColorSettings && (canEditNames || member.host === index)) {
-      const input = element('input');
-      input.type = 'color';
-      input.value = host.color;
-      colors.push({ input, host: index, initial: input.value });
-      controls.append(field('Цвет · ' + host.name, input, 'host-color'));
-    }
-    if (controls.childElementCount) fields.push(controls);
+    fields.push(controls);
   });
-  openDialog(form('Настройки сценария', 'Сохранить', fields, () => {
-    const hostColors = colors.filter(({ input, initial }) => input.value !== initial)
-      .map(({ input, host }) => ({ host, color: input.value }));
+  openDialog(form('Роли и цвета', 'Сохранить', fields, () => {
+    const hostColors = colors.filter(({ host, color }) => color !== hosts[host].color);
+    const namesChanged = canEditNames && inputs.some((input, index) => input.value !== hosts[index].name);
+    if (role.value === currentRole && !namesChanged && !hostColors.length) return;
     return action({
       action: 'settings',
-      ...(canEditNames && inputs.some((input, index) => input.value !== hosts[index].name) ? { hostNames: names() } : {}),
+      ...(role.value !== currentRole ? { role: roleValue(role) } : {}),
+      ...(namesChanged ? { hostNames: names() } : {}),
       ...(hostColors.length ? { hostColors } : {})
     });
   }));
@@ -416,7 +461,7 @@ function swipeQuestion(card, text, row, mine, hostColor) {
     event.preventDefault();
     event.stopPropagation();
   }, true);
-  text.addEventListener('pointerdown', event => {
+  card.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || pending) return;
     suppressClick = false;
     gesture = {
@@ -424,7 +469,7 @@ function swipeQuestion(card, text, row, mine, hostColor) {
       threshold: Math.max(68, Math.min(94, card.clientWidth * .24))
     };
   });
-  text.addEventListener('pointermove', event => {
+  card.addEventListener('pointermove', event => {
     if (gesture?.id !== event.pointerId) return;
     const dx = event.clientX - gesture.x;
     const dy = Math.abs(event.clientY - gesture.y);
@@ -433,7 +478,7 @@ function swipeQuestion(card, text, row, mine, hostColor) {
       if (dx < 12 || dx < dy * 1.25) return;
       gesture.active = true;
       suppressClick = true;
-      text.setPointerCapture(event.pointerId);
+      card.setPointerCapture(event.pointerId);
       card.classList.add('swiping');
     }
     const position = Math.max(0, Math.min(118, dx));
@@ -453,9 +498,11 @@ function swipeQuestion(card, text, row, mine, hostColor) {
     card.style.removeProperty('--swipe-x');
     if (completed) toggle();
   }
-  text.addEventListener('pointerup', event => finish(event, true));
-  text.addEventListener('pointercancel', event => finish(event, false));
-  text.addEventListener('lostpointercapture', event => finish(event, false));
+  card.addEventListener('pointerup', event => finish(event, true));
+  card.addEventListener('pointercancel', event => finish(event, false));
+  card.addEventListener('lostpointercapture', event => {
+    if (event.target === card) finish(event, false);
+  });
 }
 function render() {
   const { rows, member, hosts, name } = current;
@@ -469,8 +516,7 @@ function render() {
     try { invites(await api('scripts/' + current.id + (roleSettings ? '/invites' : ''), roleSettings ? {} : undefined)); } catch (error) { notify(error.message); }
   }));
   if (roleSettings && canManage) toolbar.append(iconButton('psychology', 'Настройки прав', roleSettingsDialog));
-  const hasHostSettings = roleSettings && (canEdit || member.owner || (hostColorSettings && member.host != null));
-  if (canEdit || hasHostSettings) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
+  if (canEdit) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
     editing = !editing;
     expanded = undefined;
     render();
@@ -489,7 +535,6 @@ function render() {
   top.append(toolbar, title, people);
   if (editing) {
     const actions = element('div', '', 'hosts');
-    if (hasHostSettings) actions.append(button('Настройки сценария', scenarioSettings));
     if (canEdit) Object.entries(labels).forEach(([type, label]) => actions.append(button('+ ' + label, () => edit(type))));
     top.append(actions);
   }
@@ -514,13 +559,16 @@ function render() {
       text.setAttribute('aria-label', row.text + ' · ' + hosts[row.host].name);
     }
     if (editing && canEdit) item.append(dragHandle(row));
+    let lane = item;
     if (row.type === 'question') {
+      lane = element('div', '', 'question-lane');
+      item.append(lane);
       const card = element('div', '', 'question-content');
       card.append(text);
       if (!editing && member.host != null && (row.host == null || mine)) {
         swipeQuestion(card, text, row, mine, hosts[member.host].color);
       }
-      item.append(card);
+      lane.append(card);
     } else item.append(text);
     if (expanded === row.id) {
       const actions = element('div', '', 'actions');
@@ -535,7 +583,7 @@ function render() {
           actions.append(remove);
         }
       }
-      if (actions.childElementCount) item.append(actions);
+      if (actions.childElementCount) lane.append(actions);
     }
     list.append(item);
   }
