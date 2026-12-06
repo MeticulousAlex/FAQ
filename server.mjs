@@ -73,6 +73,14 @@ function hostName(value, index) {
   requireThat(typeof value === 'string' && value.trim().length <= 50, 400, 'Имя ведущего должно быть не длиннее 50 символов');
   return value.trim() || 'Ведущий №' + (index + 1);
 }
+function legacyClaimant(state, host) {
+  const members = Object.entries(state.members).filter(([, member]) => member.host === host);
+  return members.length === 1 ? members[0][0] : '';
+}
+function ownsClaim(state, row, session, member) {
+  return member.host != null && row.host === member.host &&
+    (row.claimant ?? legacyClaimant(state, row.host)) === session;
+}
 function assignRole(state, session, choice) {
   requireThat(choice === 'editor' || choice === 'viewer' ||
     (Number.isInteger(choice) && choice >= 0 && choice < state.hosts.length), 400, 'Выберите доступную роль');
@@ -80,6 +88,10 @@ function assignRole(state, session, choice) {
   const host = Number.isInteger(choice) ? choice : null;
   const role = host !== null ? roles[2] : choice === 'editor' ? roles[1] : roles[3];
   if (previous?.role === role && previous.host === host) return false;
+  // Resolve claims made before individual ownership was stored, before membership can change.
+  for (const row of state.rows) {
+    if (row.host != null && row.claimant == null) row.claimant = legacyClaimant(state, row.host);
+  }
   if (previous?.host != null && previous.host !== host) {
     for (const row of state.rows) {
       if (row.claimant === session) Object.assign(row, { host: null, claimant: null });
@@ -99,9 +111,10 @@ function view(state, session) {
   const member = memberOf(state, session);
   return {
     id: state.id, name: state.name, version: state.version, orderVersion: state.orderVersion,
-    rows: state.rows.map(({ claimant, ...row }) => ({
-      ...row, mine: member.host != null && row.host === member.host && (claimant == null || claimant === session)
-    })),
+    rows: state.rows.map(row => {
+      const { claimant, ...visible } = row;
+      return { ...visible, mine: ownsClaim(state, row, session, member) };
+    }),
     hosts: state.hosts, member: { ...member, owner: isOwner(member), canEdit: canEdit(member), canManage: canManage(member) },
     ...(canManage(member) ? { invites: state.invites } : {})
   };
@@ -142,10 +155,10 @@ function apply(state, session, data) {
   if (data.action === 'claim') {
     requireThat(me.host != null, 403, 'Закреплять вопросы могут ведущие');
     requireThat(row?.type === 'question' && typeof data.claim === 'boolean', 400, 'Выберите вопрос');
-    const mine = row.host === me.host && (row.claimant == null || row.claimant === session);
+    const mine = ownsClaim(state, row, session, me);
     if (data.claim) {
       requireThat(row.host === null || mine, 409, 'Вопрос уже закреплён за другим ведущим');
-      if (mine && row.claimant === session) return;
+      if (row.host !== null) return;
       row.host = me.host;
       row.claimant = session;
     } else {

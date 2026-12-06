@@ -148,6 +148,22 @@ test('роль, трансляция закрепления, конфликт п
   const viewerAccess = await spectator(roleBase + '/join', { key: viewerLink });
   assert.equal((await viewerAccess.json()).hosts[1].color, '#9baccf');
   assert.equal((await spectator(rolePath, { action: 'settings', hostColors: [{ host: 1, color: '#ffffff' }] })).status, 403);
+  assert.equal((await host(rolePath, newClaim)).status, 409);
+  assert.equal((await host(rolePath, { ...newClaim, claim: false })).status, 409);
+  const ownView = await (await owner(roleBase)).json();
+  const hostView = await (await host(roleBase)).json();
+  const viewerView = await (await spectator(roleBase)).json();
+  const editorLink = rolesState.invites.find(invite => invite.role === 'Редактор').key;
+  const editorView = await (await editor(roleBase + '/join', { key: editorLink })).json();
+  for (const snapshot of [ownView, hostView, viewerView, editorView]) {
+    assert.equal(snapshot.rows[0].host, 1);
+    assert.equal(snapshot.hosts[1].color, '#9baccf');
+    assert.equal('claimant' in snapshot.rows[0], false);
+  }
+  assert.equal(ownView.rows[0].mine, true);
+  assert.equal(hostView.rows[0].mine, false);
+  assert.equal(viewerView.rows[0].mine, false);
+  assert.equal(editorView.rows[0].mine, false);
   const link = rolesState.invites.find(invite => invite.role === 'Редактор').key;
   assert.equal((await owner(roleBase + '/join', { key: link })).status, 200);
   const afterLink = await (await owner(roleBase)).json();
