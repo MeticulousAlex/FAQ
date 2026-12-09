@@ -6,6 +6,7 @@ let routeVersion = 0;
 let syncTimer;
 let roleSettings = false;
 let entryRoleSettings = false;
+let scriptImport = false;
 let hostColorSettings = false;
 const labels = { question: 'Вопрос', heading: 'Заголовок', subheading: 'Подзаголовок' };
 
@@ -193,6 +194,21 @@ function roleSettingsDialog() {
     });
   }));
 }
+async function readImport(file) {
+  if (file.size >= 1000000) throw Error('Размер файла должен быть меньше 1 МБ');
+  try { return JSON.parse(await file.text()); }
+  catch { throw Error('Файл содержит некорректный JSON'); }
+}
+function importIntoScenario() {
+  const version = current.version;
+  const input = element('input');
+  Object.assign(input, { type: 'file', accept: '.json,application/json', required: true });
+  const note = element('p', 'Совпадающие элементы сохранят закрепления. Элементы, которых нет в файле, будут удалены.', 'muted');
+  openDialog(form('Импорт сценария', 'Импортировать', [field('Файл JSON', input), note], async () => {
+    const rows = await readImport(input.files[0]);
+    await action({ action: 'import', rows, version });
+  }));
+}
 function create() {
   const name = element('input');
   name.required = true;
@@ -236,12 +252,7 @@ function create() {
   file.onchange = () => { fileName.textContent = file.files[0]?.name || ''; };
   openDialog(form('Новый сценарий', 'Создать', [field('Название', name), selector, ...(roleSettings ? [namesGroup, field('Моя роль', role)] : []), upload
   ], async () => {
-    let rows = [];
-    if (file.files.length) {
-      if (file.files[0].size >= 1000000) throw Error('Размер файла должен быть меньше 1 МБ');
-      try { rows = JSON.parse(await file.files[0].text()); }
-      catch { throw Error('Файл содержит некорректный JSON'); }
-    }
+    const rows = file.files.length ? await readImport(file.files[0]) : [];
     const state = await api('scripts', {
       name: name.value, hosts: Number(count.value), rows,
       ...(roleSettings ? { hostNames: activeInputs().map(input => input.value), role: roleValue(role) } : {})
@@ -301,22 +312,72 @@ function heroGlass() {
 }
 function chooseEntryRole(state) {
   return new Promise(resolve => {
-    const screen = element('section', '', 'hero entry-roles');
-    const choices = element('div', '', 'role-ring');
+    const screen = element('section', '', 'entry-roles');
+    const stage = element('div', '', 'role-stage');
+    const ring = element('div', '', 'role-ring');
     const options = [...state.hosts.map((host, index) => ({ name: host.name, role: index, color: host.color })),
       { name: 'Редактор', role: 'editor' }, { name: 'Зритель', role: 'viewer' }];
+    const step = 360 / options.length;
+    let rotation = 0;
+    let pointer;
+    let suppressClick = false;
+    function finish(role) {
+      removeEventListener('hashchange', leave);
+      resolve(role);
+    }
+    function leave() { finish(undefined); }
+    function rotate(angle) {
+      rotation = angle;
+      ring.style.setProperty('--rotation', rotation + 'deg');
+    }
+    function nudge(direction) { rotate((Math.round(rotation / step) + direction) * step); }
     options.forEach(({ name, role, color }, index) => {
-      const control = button(name, () => resolve(role), 'role-orb');
-      const angle = index * 2 * Math.PI / options.length - Math.PI / 2;
-      control.style.left = (50 + 36 * Math.cos(angle)) + '%';
-      control.style.top = (50 + 36 * Math.sin(angle)) + '%';
+      const control = button(name, event => { if (!suppressClick || event.detail === 0) finish(role); }, 'role-orb');
+      const angle = index * step * Math.PI / 180;
+      control.style.setProperty('--x', Math.sin(angle).toFixed(5));
+      control.style.setProperty('--z', Math.cos(angle).toFixed(5));
       if (color) control.style.setProperty('--role-color', color);
-      choices.append(control);
+      ring.append(control);
     });
-    screen.append(heroGlass(), iconButton('back', 'К сценариям', () => { resolve(undefined); location.hash = ''; }),
-      element('h1', 'Выберите роль'), choices);
+    stage.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      suppressClick = false;
+      pointer = { id: event.pointerId, x: event.clientX, rotation };
+    };
+    stage.onpointermove = event => {
+      if (pointer?.id !== event.pointerId) return;
+      const delta = event.clientX - pointer.x;
+      if (!suppressClick && Math.abs(delta) < 8) return;
+      suppressClick = true;
+      stage.setPointerCapture(event.pointerId);
+      ring.classList.add('rotating');
+      rotate(pointer.rotation + delta * .7);
+    };
+    stage.onpointerup = stage.onpointercancel = event => {
+      if (pointer?.id !== event.pointerId) return;
+      pointer = undefined;
+      ring.classList.remove('rotating');
+      if (suppressClick) rotate(Math.round(rotation / step) * step);
+    };
+    stage.onwheel = event => {
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      rotate(rotation - delta * .4);
+    };
+    stage.onkeydown = event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      nudge(event.key === 'ArrowLeft' ? 1 : -1);
+    };
+    const nav = element('div', '', 'role-nav');
+    nav.append(iconButton('back', 'Предыдущая роль', () => nudge(1)),
+      iconButton('back', 'Следующая роль', () => nudge(-1), 'role-next'));
+    stage.append(ring);
+    screen.append(iconButton('back', 'К сценариям', () => { leave(); location.hash = ''; }, 'entry-back'),
+      element('h1', 'Выберите роль'), stage, nav);
     app.replaceChildren(screen);
-    addEventListener('hashchange', () => resolve(undefined), { once: true });
+    addEventListener('hashchange', leave);
   });
 }
 async function home(generation) {
@@ -539,6 +600,7 @@ function render() {
   if (current.invites) toolbar.append(iconButton('invite', 'Приглашения', async () => {
     try { invites(await api('scripts/' + current.id + (roleSettings ? '/invites' : ''), roleSettings ? {} : undefined)); } catch (error) { notify(error.message); }
   }));
+  if (scriptImport && canEdit) toolbar.append(iconButton('upload', 'Импорт сценария', importIntoScenario));
   if (roleSettings && canManage) toolbar.append(iconButton('psychology', 'Настройки прав', roleSettingsDialog));
   if (canEdit) toolbar.append(iconButton(editing ? 'done' : 'edit', editing ? 'Завершить редактирование' : 'Редактировать', () => {
     editing = !editing;
@@ -674,6 +736,7 @@ async function route() {
 api('session', {}).then(settings => {
   roleSettings = settings.roleSettings === true;
   entryRoleSettings = settings.entryRoleSettings === true;
+  scriptImport = settings.scriptImport === true;
   hostColorSettings = settings.hostColorSettings === true;
   addEventListener('hashchange', route);
   route();

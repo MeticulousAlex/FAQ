@@ -238,14 +238,51 @@ button.danger:hover:not(:disabled) { background: #ffb0a7; }
 }
 .hue-slider::-moz-range-thumb { box-sizing: border-box; width: 22px; height: 22px; border: 2px solid var(--ink); border-radius: 50%; background: var(--swatch); }
 
-.entry-roles { height: auto; max-height: none; flex-direction: column; align-items: center; gap: 16px; }
-.entry-roles > .icon-button { align-self: flex-start; }
-.entry-roles h1 { text-align: center; }
-.role-ring { width: min(100%, 400px); aspect-ratio: 1; position: relative; }
-.role-orb {
-  position: absolute; transform: translate(-50%, -50%); width: clamp(44px, 17%, 68px);
-  aspect-ratio: 1; padding: 3px; white-space: normal; overflow-wrap: anywhere;
-  font-size: clamp(.62rem, 2.5vw, .78rem); line-height: 1.05;
-  background: #2b211b; border-color: var(--role-color, #dca882);
+.entry-roles {
+  position: fixed; inset: 0; isolation: isolate; overflow: hidden;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; align-items: center;
+  padding: clamp(72px, 13dvh, 118px) 16px 28px;
+  background: #171411;
 }
-.role-orb:active:not(:disabled) { transform: translate(-50%, -50%) scale(.975); }
+.entry-roles::before {
+  content: ''; position: absolute; z-index: -1; width: min(81vw, 560px); aspect-ratio: 1;
+  top: 50%; left: 50%; border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #f3b577, #e48655 48%, #61301d 79%);
+  filter: blur(clamp(24px, 7vw, 64px)); opacity: .4;
+  animation: role-glow 12s ease-in-out infinite alternate;
+  transform: translate(-50%, -50%);
+}
+@keyframes role-glow { to { transform: translate(-50%, -50%) scale(1.13); opacity: .55; } }
+.entry-roles h1 { text-align: center; }
+.entry-back { position: absolute; top: 18px; left: 16px; }
+.role-stage { position: relative; height: 100%; perspective: 740px; touch-action: pan-y; transform-style: preserve-3d; }
+.role-ring {
+  --radius: min(32vw, 190px); --depth: min(28vw, 150px); --rotation: 0deg;
+  position: absolute; inset: 0; transform-style: preserve-3d;
+  transform: rotateX(-4deg) rotateY(var(--rotation));
+  transition: transform 340ms var(--spring);
+}
+.role-ring.rotating { transition: none; }
+.role-orb {
+  position: absolute; top: 50%; left: 50%;
+  width: clamp(62px, 20vw, 110px); height: clamp(62px, 20vw, 110px);
+  --role-color: #e7ae89; padding: 8px; overflow-wrap: anywhere;
+  font-size: clamp(.67rem, 3vw, .95rem); line-height: 1.12;
+  transform: translate(-50%, -50%) translate3d(calc(var(--x) * var(--radius)), 0, calc(var(--z) * var(--depth))) rotateY(calc(-1 * var(--rotation)));
+  background: radial-gradient(circle at 30% 16%, #ffffff38, #ffffff08 48%, #1d1714a6),
+    color-mix(in srgb, var(--role-color) 20%, #28201d);
+  border-color: color-mix(in srgb, var(--role-color) 52%, #fff5);
+  box-shadow: inset 0 1px 5px #fff5, inset 0 -7px 17px #100a0866, 0 8px 18px #120b0977;
+  transition: transform 340ms var(--spring);
+}
+.role-orb:active:not(:disabled) {
+  transform: translate(-50%, -50%) translate3d(calc(var(--x) * var(--radius)), 0, calc(var(--z) * var(--depth))) rotateY(calc(-1 * var(--rotation))) scale(.96);
+}
+.role-ring.rotating .role-orb { transition: none; }
+.role-nav { display: flex; justify-content: center; gap: 12px; }
+.role-next svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .role-stage:not(:hover):not(:focus-within) { animation: role-sway 12s ease-in-out infinite alternate; }
+  @keyframes role-sway { from { transform: rotateY(-7deg); } to { transform: rotateY(7deg); } }
+}
+@media (prefers-reduced-motion: reduce) { .entry-roles::before { animation: none; } }

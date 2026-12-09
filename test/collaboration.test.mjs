@@ -207,6 +207,20 @@ test('роль, трансляция закрепления, конфликт п
   const addedId = added.rows.at(-1).id;
   await publishToAll(host, { action: 'edit', id: addedId, rev: 0, row: { text: 'Общая правка' } });
   await publishToAll(owner, { action: 'delete-question', id: addedId, rev: 1 });
+  assert.equal((await host(rolePath, { ...newClaim, claim: true })).status, 200);
+  for (const stream of receivers) await stream.read();
+  const beforeImport = await (await owner(roleBase)).json();
+  const importAction = { action: 'import', version: beforeImport.version, rows: [
+    { type: 'heading', text: 'Новый блок' },
+    { type: 'question', text: beforeImport.rows[0].text }
+  ] };
+  assert.equal((await spectator(rolePath, importAction)).status, 403);
+  assert.equal((await owner(rolePath, { ...importAction, version: beforeImport.version - 1 })).status, 409);
+  const imported = await publishToAll(owner, importAction);
+  assert.equal(imported.rows.length, 2);
+  assert.equal(imported.rows[0].type, 'heading');
+  assert.equal(imported.rows[1].id, newClaim.id);
+  assert.equal(imported.rows[1].host, 1);
   await Promise.all(receivers.map(stream => stream.cancel()));
   assert.equal((await owner(roleBase + '/delete', {})).status, 200);
 

@@ -186,6 +186,22 @@ function apply(state, session, data) {
       requireThat(state.rows.length < 500, 400, 'Достигнут предел в 500 элементов');
       state.rows.push(entry(data.row));
       state.orderVersion++;
+    } else if (data.action === 'import') {
+      requireThat(Array.isArray(data.rows) && data.rows.length > 0 && data.rows.length <= 500,
+        400, 'В файле должно быть от 1 до 500 элементов');
+      requireThat(data.version === state.version, 409, 'Сценарий изменился. Откройте импорт заново');
+      const keyOf = row => JSON.stringify([row.type, row.text]);
+      const existing = new Map();
+      for (const row of state.rows) {
+        const key = keyOf(row);
+        if (!existing.has(key)) existing.set(key, []);
+        existing.get(key).push(row);
+      }
+      state.rows = data.rows.map(value => {
+        const incoming = entry(value);
+        return existing.get(keyOf(incoming))?.shift() ?? incoming;
+      });
+      state.orderVersion++;
     } else if (data.action === 'edit') {
       requireThat(row, 404, 'Элемент не найден');
       requireThat(data.rev === row.rev, 409, 'Текст уже изменился. Откройте свежую версию');
@@ -240,7 +256,7 @@ export async function handleRequest(req, res) {
     if (method === 'POST' && path === '/api/session') {
       if (!session) res.setHeader('Set-Cookie', 'podcast=' + token() +
         '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000' + (process.env.RENDER ? '; Secure' : ''));
-      return json(res, { publicSample, roleSettings: true, hostColorSettings: true, entryRoleSettings: true });
+      return json(res, { publicSample, roleSettings: true, hostColorSettings: true, entryRoleSettings: true, scriptImport: true });
     }
     requireThat(session, 401, 'Откройте приложение заново');
     if (method === 'GET' && path === '/api/scripts') {
