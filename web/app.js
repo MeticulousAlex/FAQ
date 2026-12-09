@@ -310,73 +310,106 @@ function heroGlass() {
   glass.append(orbit);
   return glass;
 }
+function animateRoleCloud(stage, canvas, buttons) {
+  const ink = canvas.getContext('2d');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const rows = Math.ceil(buttons.length / 2);
+  const diameters = [1, .77, .70, .91, .86, .73, .75, .94, .81, .71];
+  const particles = Array.from({ length: 240 }, (_, index) => ({
+    x: Math.random(), y: Math.random(), depth: Math.random(),
+    phase: index * 2.39996, size: .45 + Math.random() * 1.15
+  }));
+  let pointer;
+  let frame;
+  let previous = -Infinity;
+  let previousSize = '';
+  stage.addEventListener('pointermove', event => {
+    const bounds = stage.getBoundingClientRect();
+    pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+  });
+  const resetPointer = () => { pointer = undefined; };
+  stage.addEventListener('pointerleave', resetPointer);
+  stage.addEventListener('pointercancel', resetPointer);
+  stage.addEventListener('pointerup', event => { if (event.pointerType === 'touch') resetPointer(); });
+
+  function paint(time) {
+    frame = requestAnimationFrame(paint);
+    if (document.hidden || time - previous < 32) return;
+    previous = time;
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    if (!width || !height) return;
+    const scale = Math.min(devicePixelRatio || 1, 2);
+    const size = [width, height, scale].join(':');
+    if (size !== previousSize) {
+      previousSize = size;
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      buttons.forEach((control, index) => {
+        const row = Math.floor(index / 2);
+        const side = index % 2;
+        const diameter = Math.min(width * .32, height / rows * .78, 136) * diameters[index % diameters.length];
+        const lastSingle = index === buttons.length - 1 && !side;
+        const x = width * (lastSingle ? .43 : side ? .72 + .045 * Math.sin(row + 1) : .27 + .05 * Math.cos(row + 1));
+        const y = height * ((row + (side ? .64 : .43)) / rows);
+        control.style.setProperty('--diameter', diameter + 'px');
+        control.style.left = x + 'px';
+        control.style.top = y + 'px';
+      });
+    } else if (reduceMotion.matches) return;
+    if (!ink) return;
+    const phase = reduceMotion.matches ? 0 : time / 1800;
+    ink.setTransform(scale, 0, 0, scale, 0, 0);
+    ink.clearRect(0, 0, width, height);
+    for (const particle of particles) {
+      const sway = phase * (.25 + particle.depth * .55) + particle.phase;
+      let x = particle.x * width + Math.sin(sway) * (8 + 14 * particle.depth);
+      let y = particle.y * height + Math.cos(sway * .76) * (11 + 16 * particle.depth);
+      if (pointer && !reduceMotion.matches) {
+        const dx = x - pointer.x;
+        const dy = y - pointer.y;
+        const force = Math.max(0, 1 - Math.hypot(dx, dy) / 105) * .52;
+        x += dx * force;
+        y += dy * force;
+      }
+      const depth = .56 + particle.depth * .83 + Math.sin(sway * .68) * .14;
+      const opacity = .28 + particle.depth * .48 + Math.sin(sway) * .1;
+      ink.fillStyle = 'rgba(255, 143, 75,' + opacity + ')';
+      ink.beginPath();
+      ink.arc(x, y, particle.size * depth, 0, 2 * Math.PI);
+      ink.fill();
+    }
+  }
+  paint(performance.now());
+  return () => cancelAnimationFrame(frame);
+}
+
 function chooseEntryRole(state) {
   return new Promise(resolve => {
     const screen = element('section', '', 'entry-roles');
-    const stage = element('div', '', 'role-stage');
-    const ring = element('div', '', 'role-ring');
-    const options = [...state.hosts.map((host, index) => ({ name: host.name, role: index, color: host.color })),
+    const stage = element('div', '', 'role-cloud');
+    const canvas = element('canvas', '', 'cloud-particles');
+    canvas.setAttribute('aria-hidden', 'true');
+    const options = [...state.hosts.map((host, index) => ({ name: host.name, role: index })),
       { name: 'Редактор', role: 'editor' }, { name: 'Зритель', role: 'viewer' }];
-    const step = 360 / options.length;
-    let rotation = 0;
-    let pointer;
-    let suppressClick = false;
+    for (let index = options.length - 1; index > 0; index--) {
+      const other = Math.floor(Math.random() * (index + 1));
+      [options[index], options[other]] = [options[other], options[index]];
+    }
+    let stop = () => {};
     function finish(role) {
       removeEventListener('hashchange', leave);
+      stop();
       resolve(role);
     }
     function leave() { finish(undefined); }
-    function rotate(angle) {
-      rotation = angle;
-      ring.style.setProperty('--rotation', rotation + 'deg');
-    }
-    function nudge(direction) { rotate((Math.round(rotation / step) + direction) * step); }
-    options.forEach(({ name, role, color }, index) => {
-      const control = button(name, event => { if (!suppressClick || event.detail === 0) finish(role); }, 'role-orb');
-      const angle = index * step * Math.PI / 180;
-      control.style.setProperty('--x', Math.sin(angle).toFixed(5));
-      control.style.setProperty('--z', Math.cos(angle).toFixed(5));
-      if (color) control.style.setProperty('--role-color', color);
-      ring.append(control);
-    });
-    stage.onpointerdown = event => {
-      if (!event.isPrimary || event.button !== 0) return;
-      suppressClick = false;
-      pointer = { id: event.pointerId, x: event.clientX, rotation };
-    };
-    stage.onpointermove = event => {
-      if (pointer?.id !== event.pointerId) return;
-      const delta = event.clientX - pointer.x;
-      if (!suppressClick && Math.abs(delta) < 8) return;
-      suppressClick = true;
-      stage.setPointerCapture(event.pointerId);
-      ring.classList.add('rotating');
-      rotate(pointer.rotation + delta * .7);
-    };
-    stage.onpointerup = stage.onpointercancel = event => {
-      if (pointer?.id !== event.pointerId) return;
-      pointer = undefined;
-      ring.classList.remove('rotating');
-      if (suppressClick) rotate(Math.round(rotation / step) * step);
-    };
-    stage.onwheel = event => {
-      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      if (!delta) return;
-      event.preventDefault();
-      rotate(rotation - delta * .4);
-    };
-    stage.onkeydown = event => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      nudge(event.key === 'ArrowLeft' ? 1 : -1);
-    };
-    const nav = element('div', '', 'role-nav');
-    nav.append(iconButton('back', 'Предыдущая роль', () => nudge(1)),
-      iconButton('back', 'Следующая роль', () => nudge(-1), 'role-next'));
-    stage.append(ring);
+    const leaves = options.map(({ name, role }) => button(name, () => finish(role), 'role-bubble'));
+    stage.style.setProperty("--cloud-height", Math.max(320, Math.ceil(options.length / 2) * 112) + "px");
+    stage.append(canvas, ...leaves);
     screen.append(iconButton('back', 'К сценариям', () => { leave(); location.hash = ''; }, 'entry-back'),
-      element('h1', 'Выберите роль'), stage, nav);
+      element('h1', 'Выберите роль'), stage);
     app.replaceChildren(screen);
+    stop = animateRoleCloud(stage, canvas, leaves);
     addEventListener('hashchange', leave);
   });
 }
