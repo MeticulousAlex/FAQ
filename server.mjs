@@ -73,26 +73,17 @@ function hostName(value, index) {
   requireThat(typeof value === 'string' && value.trim().length <= 50, 400, 'Имя ведущего должно быть не длиннее 50 символов');
   return value.trim() || 'Ведущий №' + (index + 1);
 }
-function legacyClaimant(state, host) {
-  const members = Object.entries(state.members).filter(([, member]) => member.host === host);
-  return members.length === 1 ? members[0][0] : '';
+function ownsClaim(row, member) {
+  return member.host != null && row.host === member.host;
 }
-function ownsClaim(state, row, session, member) {
-  return member.host != null && row.host === member.host &&
-    (row.claimant ?? legacyClaimant(state, row.host)) === session;
-}
-function assignRole(state, session, choice) {
+function assignRole(state, session, choice, mayReturn = false) {
   requireThat(choice === 'editor' || choice === 'viewer' ||
     (Number.isInteger(choice) && choice >= 0 && choice < state.hosts.length), 400, 'Выберите доступную роль');
   const previous = memberOf(state, session);
   const host = Number.isInteger(choice) ? choice : null;
   const role = host !== null ? roles[2] : choice === 'editor' ? roles[1] : roles[3];
-  if (previous?.role === role && previous.host === host) return false;
-  // Resolve claims made before individual ownership was stored, before membership can change.
-  for (const row of state.rows) {
-    if (row.host != null && row.claimant == null) row.claimant = legacyClaimant(state, row.host);
-  }
-  state.members[session] = { role, host, owner: isOwner(previous) };
+  if (previous?.role === role && previous.host === host && Boolean(previous.mayReturn) === mayReturn) return false;
+  state.members[session] = { role, host, owner: isOwner(previous), mayReturn };
   return true;
 }
 function ensureHostInvites(state) {
@@ -108,7 +99,7 @@ function view(state, session) {
     id: state.id, name: state.name, version: state.version, orderVersion: state.orderVersion,
     rows: state.rows.map(row => {
       const { claimant, ...visible } = row;
-      return { ...visible, mine: ownsClaim(state, row, session, member) };
+      return { ...visible, mine: ownsClaim(row, member) };
     }),
     hosts: state.hosts, member: { ...member, owner: isOwner(member), canEdit: canEdit(member), canManage: canManage(member) },
     ...(canManage(member) ? { invites: state.invites } : {})
@@ -150,18 +141,21 @@ function apply(state, session, data) {
   if (data.action === 'claim') {
     requireThat(me.host != null, 403, 'Закреплять вопросы могут ведущие');
     requireThat(row?.type === 'question' && typeof data.claim === 'boolean', 400, 'Выберите вопрос');
-    const mine = ownsClaim(state, row, session, me);
+    const mine = ownsClaim(row, me);
     if (data.claim) {
       requireThat(row.host === null || mine, 409, 'Вопрос уже закреплён за другим ведущим');
       if (row.host !== null) return;
       row.host = me.host;
-      row.claimant = session;
+      delete row.claimant;
     } else {
       if (row.host === null) return;
       requireThat(mine, 409, 'Вопрос уже закреплён за другим ведущим');
       row.host = null;
-      row.claimant = null;
+      delete row.claimant;
     }
+  } else if (data.action === 'enter-role') {
+    requireThat(canManage(me) || me.mayReturn, 403, 'Роль можно изменить только по приглашению');
+    assignRole(state, session, data.role, data.role === 'viewer');
   } else if (data.action === 'settings') {
     requireThat(canManage(me), 403, 'Роль можно изменить только по приглашению');
     if (data.hostNames !== undefined) {
@@ -186,7 +180,8 @@ function apply(state, session, data) {
       assignRole(state, session, data.role);
     }
   } else {
-    requireThat(canEdit(me), 403, 'Нужны права редактора');
+    requireThat(canEdit(me) || (me.host != null && data.action === 'edit' && row?.type === 'question'),
+      403, 'Недостаточно прав для этого действия');
     if (data.action === 'add') {
       requireThat(state.rows.length < 500, 400, 'Достигнут предел в 500 элементов');
       state.rows.push(entry(data.row));
@@ -245,7 +240,7 @@ export async function handleRequest(req, res) {
     if (method === 'POST' && path === '/api/session') {
       if (!session) res.setHeader('Set-Cookie', 'podcast=' + token() +
         '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000' + (process.env.RENDER ? '; Secure' : ''));
-      return json(res, { publicSample, roleSettings: true, hostColorSettings: true });
+      return json(res, { publicSample, roleSettings: true, hostColorSettings: true, entryRoleSettings: true });
     }
     requireThat(session, 401, 'Откройте приложение заново');
     if (method === 'GET' && path === '/api/scripts') {

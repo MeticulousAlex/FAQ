@@ -5,6 +5,7 @@ let current, events, editing = false, expanded, connected = false, drag, toastTi
 let routeVersion = 0;
 let syncTimer;
 let roleSettings = false;
+let entryRoleSettings = false;
 let hostColorSettings = false;
 const labels = { question: 'Вопрос', heading: 'Заголовок', subheading: 'Подзаголовок' };
 
@@ -290,18 +291,41 @@ function invites(state) {
   content.append(button('Готово', () => dialog.close(), 'primary'));
   openDialog(content);
 }
+function heroGlass() {
+  const glass = element('div', '', 'hero-glass');
+  glass.setAttribute('aria-hidden', 'true');
+  const orbit = element('div', '', 'hero-orbit');
+  orbit.append(element('i'), element('i'));
+  glass.append(orbit);
+  return glass;
+}
+function chooseEntryRole(state) {
+  return new Promise(resolve => {
+    const screen = element('section', '', 'hero entry-roles');
+    const choices = element('div', '', 'role-ring');
+    const options = [...state.hosts.map((host, index) => ({ name: host.name, role: index, color: host.color })),
+      { name: 'Редактор', role: 'editor' }, { name: 'Зритель', role: 'viewer' }];
+    options.forEach(({ name, role, color }, index) => {
+      const control = button(name, () => resolve(role), 'role-orb');
+      const angle = index * 2 * Math.PI / options.length - Math.PI / 2;
+      control.style.left = (50 + 36 * Math.cos(angle)) + '%';
+      control.style.top = (50 + 36 * Math.sin(angle)) + '%';
+      if (color) control.style.setProperty('--role-color', color);
+      choices.append(control);
+    });
+    screen.append(heroGlass(), iconButton('back', 'К сценариям', () => { resolve(undefined); location.hash = ''; }),
+      element('h1', 'Выберите роль'), choices);
+    app.replaceChildren(screen);
+    addEventListener('hashchange', () => resolve(undefined), { once: true });
+  });
+}
 async function home(generation) {
   const scripts = await api('scripts');
   if (generation !== routeVersion) return;
   const hero = element('header', '', 'hero');
   const plus = button('+', () => create(), 'plus primary');
   plus.setAttribute('aria-label', 'Создать сценарий');
-  const glass = element('div', '', 'hero-glass');
-  glass.setAttribute('aria-hidden', 'true');
-  const orbit = element('div', '', 'hero-orbit');
-  orbit.append(element('i'), element('i'));
-  glass.append(orbit);
-  hero.append(glass, element('h1', 'Факью.', 'app-name'), plus);
+  hero.append(heroGlass(), element('h1', 'Факью.', 'app-name'), plus);
   const title = element('div', '', 'section-head');
   title.append(element('h2', 'Сценарии'), button('Открыть приглашение', openInvitation));
   app.replaceChildren(hero, title);
@@ -572,16 +596,12 @@ function render() {
     } else item.append(text);
     if (expanded === row.id) {
       const actions = element('div', '', 'actions');
-      if (canEdit) {
-        const editButton = iconButton('edit', 'Изменить текст', () => edit(row.type, row));
-        actions.append(editButton);
-        if (row.type === 'question') {
-          editButton.append(element('span', 'Изменить'));
-          const remove = iconButton('trash', 'Удалить вопрос', () => confirmDeletion('Удалить вопрос?', row.text,
-            () => action({ action: 'delete-question', id: row.id, rev: row.rev })), 'delete-icon');
-          remove.append(element('span', 'Удалить'));
-          actions.append(remove);
-        }
+      if (canEdit || (member.host != null && row.type === 'question')) {
+        actions.append(iconButton('edit', 'Изменить текст', () => edit(row.type, row)));
+      }
+      if (canEdit && row.type === 'question') {
+        actions.append(iconButton('trash', 'Удалить вопрос', () => confirmDeletion('Удалить вопрос?', row.text,
+          () => action({ action: 'delete-question', id: row.id, rev: row.rev })), 'delete-icon'));
       }
       if (actions.childElementCount) lane.append(actions);
     }
@@ -605,9 +625,15 @@ async function route() {
   const [id, key] = location.hash.slice(1).split('/');
   try {
     if (!id) return await home(generation);
-    const state = key ? await api('scripts/' + id + '/join', { key }) : await api('scripts/' + id);
+    let state = key ? await api('scripts/' + id + '/join', { key }) : await api('scripts/' + id);
     if (generation !== routeVersion) return;
     if (key) history.replaceState(null, '', '#' + id);
+    if (entryRoleSettings && (state.member.canManage || state.member.mayReturn)) {
+      const role = await chooseEntryRole(state);
+      if (role === undefined || generation !== routeVersion) return;
+      state = await api('scripts/' + id + '/actions', { action: 'enter-role', role });
+      if (generation !== routeVersion) return;
+    }
     current = state;
     render();
     events = new EventSource('/api/scripts/' + id + '/events');
@@ -647,6 +673,7 @@ async function route() {
 }
 api('session', {}).then(settings => {
   roleSettings = settings.roleSettings === true;
+  entryRoleSettings = settings.entryRoleSettings === true;
   hostColorSettings = settings.hostColorSettings === true;
   addEventListener('hashchange', route);
   route();

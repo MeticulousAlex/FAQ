@@ -129,9 +129,7 @@ button.primary:hover:not(:disabled) { background: #ffc098; }
 .row.subheading .text:not([aria-expanded='true']) { letter-spacing: .03em; }
 .star { color: var(--accent); margin-right: 8px; }
 .row .actions { width: 100%; padding: 5px 8px 8px; flex-wrap: nowrap; }
-.row.question .actions { justify-content: space-evenly; padding-inline: 0; gap: 0; }
-.row.question .actions button { flex: 0 0 40%; width: 40%; display: inline-flex; gap: 6px; justify-content: center; padding-inline: 5px; font-size: .82rem; }
-.row.question .actions svg { width: 17px; height: 17px; flex: none; }
+.row.question .actions { justify-content: flex-end; gap: 8px; }
 .question-lane { flex: 1; min-width: 0; }
 .question-content { position: relative; flex: 1; min-width: 0; border-radius: 18px; }
 .question-content .text { position: relative; width: 100%; display: block; }
@@ -239,3 +237,15 @@ button.danger:hover:not(:disabled) { background: #ffb0a7; }
   border: 2px solid var(--ink); border-radius: 50%; background: var(--swatch);
 }
 .hue-slider::-moz-range-thumb { box-sizing: border-box; width: 22px; height: 22px; border: 2px solid var(--ink); border-radius: 50%; background: var(--swatch); }
+
+.entry-roles { height: auto; max-height: none; flex-direction: column; align-items: center; gap: 16px; }
+.entry-roles > .icon-button { align-self: flex-start; }
+.entry-roles h1 { text-align: center; }
+.role-ring { width: min(100%, 400px); aspect-ratio: 1; position: relative; }
+.role-orb {
+  position: absolute; transform: translate(-50%, -50%); width: clamp(44px, 17%, 68px);
+  aspect-ratio: 1; padding: 3px; white-space: normal; overflow-wrap: anywhere;
+  font-size: clamp(.62rem, 2.5vw, .78rem); line-height: 1.05;
+  background: #2b211b; border-color: var(--role-color, #dca882);
+}
+.role-orb:active:not(:disabled) { transform: translate(-50%, -50%) scale(.975); }
